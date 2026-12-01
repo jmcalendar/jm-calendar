@@ -1,0 +1,642 @@
+// JC's Calendar: online version (GitHub Pages + Firebase)
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
+import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import { initializeFirestore, getFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, deleteDoc, onSnapshot, writeBatch } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+
+import { firebaseConfig, JOHN_UID, MARY_UID } from './config.js';
+
+const fbApp = initializeApp(firebaseConfig);
+const auth = getAuth(fbApp);
+let db;
+try { db = initializeFirestore(fbApp, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) }); }
+catch (e) { db = getFirestore(fbApp); }
+
+const HIDE='jc-cal-hide', VIEW='jc-cal-view';
+const WHO={john:'John',mary:'Mary',both:'Mutual'};
+const WD=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const WDL=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const MON=['January','February','March','April','May','June','July','August','September','October','November','December'];
+
+function $(id){return document.getElementById(id);}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
+function p2(n){return (n<10?'0':'')+n;}
+function iso(d){return d.getFullYear()+'-'+p2(d.getMonth()+1)+'-'+p2(d.getDate());}
+function parse(s){var p=s.split('-');return new Date(+p[0],p[1]-1,+p[2]);}
+function addDays(s,n){var d=parse(s);d.setDate(d.getDate()+n);return iso(d);}
+function lsGet(k){try{return localStorage.getItem(k);}catch(e){return null;}}
+function lsSet(k,v){try{localStorage.setItem(k,v);}catch(e){}}
+function newId(){return 'e'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);}
+
+/* ---------- state ---------- */
+var state={entries:[]}, loaded=false, booted=false, unsub=null;
+var view=lsGet(VIEW); if(['john','mary','mutual','clash','flag','new'].indexOf(view)<0)view='all';
+var CL={pairs:[],by:{}};
+var me=null;
+var hideDone=lsGet(HIDE)==='1';
+var editingId=null, formOpen=false;
+var statusText='Loading…';
+var today=iso(new Date());
+
+/* ---------- saving to Firebase ---------- */
+function setStatus(t){statusText=t;var el=$('status');if(el)el.textContent=t;}
+function failed(err){
+  var c=err&&err.code;
+  setStatus(c==='permission-denied'?'Not saved: this account is not allowed to save (check the UIDs in the Firestore rules)':'Not saved: '+((err&&err.message)||err));
+}
+function save(e){
+  var data={};
+  Object.keys(e).forEach(function(k){if(k!=='id'&&e[k]!==undefined)data[k]=e[k];});
+  setStatus('Saving…');
+  setDoc(doc(db,'entries',e.id),data).catch(failed);
+}
+function drop(id){
+  setStatus('Saving…');
+  deleteDoc(doc(db,'entries',id)).catch(failed);
+}
+function listen(){
+  if(unsub)return;
+  setStatus('Loading…');
+  unsub=onSnapshot(collection(db,'entries'),{includeMetadataChanges:true},function(snap){
+    var list=[];
+    snap.forEach(function(d){
+      var e=d.data();
+      if(!e||!e.title||!e.kind)return; // skips the "Test entry" placeholder
+      e.id=d.id;
+      if(!WHO[e.who])e.who='john';
+      list.push(e);
+    });
+    state.entries=list; loaded=true;
+    setStatus(snap.metadata.hasPendingWrites?'Saving…':snap.metadata.fromCache?'Offline: showing the last saved copy':'Saved');
+    renderAll();
+  },function(err){
+    loaded=true;
+    setStatus(err.code==='permission-denied'?'Can’t load: this account isn’t allowed by the Firestore rules':'Can’t load: '+err.message);
+    renderAll();
+  });
+}
+
+/* ---------- importing the old entries (one time) ---------- */
+function importFile(file){
+  file.text().then(function(txt){
+    var data=JSON.parse(txt);
+    var list=Array.isArray(data)?data:(data&&data.entries)||[];
+    var b=writeBatch(db), n=0;
+    list.forEach(function(e){
+      if(!e||!e.id||!e.title||!e.kind)return;
+      var d={};
+      Object.keys(e).forEach(function(k){if(k!=='id'&&e[k]!==undefined)d[k]=e[k];});
+      b.set(doc(db,'entries',String(e.id)),d); n++;
+    });
+    if(!n){setStatus('That file has no entries in it');return;}
+    setStatus('Importing '+n+' entries…');
+    return b.commit().then(function(){setStatus('Imported '+n+' entries');});
+  }).catch(function(err){
+    if(err instanceof SyntaxError)setStatus('That file isn’t readable. Choose entries-backup.json');
+    else failed(err);
+  });
+}
+
+/* ---------- helpers ---------- */
+// Merge: your own entry tucked behind a mutual one. Hidden while that entry is still mutual.
+function sig(e){return [e.start||'',e.end||'',e.time||'',e.timeEnd||'',e.span||''].join('|');}
+function isMerged(e){if(!e.mergedInto||e.who==='both')return false;var t=byId(e.mergedInto);return !!(t&&t.who==='both');}
+function live(){return state.entries.filter(function(e){return !isMerged(e);});}
+// Fine by me: you accepted this clash, as long as neither entry's date or time changes.
+function accepted(p,mu){return !!(p.okWith&&p.okWith[mu.id]===sig(mu)+'#'+sig(p));}
+// You can tick, edit and remove only your own entries and mutual ones.
+// A mutual entry can only be edited or removed by whoever made it mutual; either of you can tick it.
+function canEdit(e){return !!me&&(e.who===me||(e.who==='both'&&(!e.by||e.by===me)));}
+// Flagged: a second opinion or dispute on a personal entry, or a dispute on a mutual one.
+function isFlagged(e){return e.who==='both'?!!e.dispute:!!(e.ask||e.dispute);}
+function canTick(e){return !!me&&(e.who===me||e.who==='both');}
+function byId(id){for(var i=0;i<state.entries.length;i++)if(state.entries[i].id===id)return state.entries[i];return null;}
+function lastDay(e){return e.end||e.start;}
+function showCl(){return view==='all'||view==='clash';}
+function vis(e){
+  if(view==='all')return true;
+  if(view==='mutual')return e.who==='both';
+  if(view==='clash')return !!CL.by[e.id];
+  if(view==='flag')return isFlagged(e);
+  if(view==='new')return isNew(e);
+  return e.who===view||e.who==='both';
+}
+function isRange(e){return !!(e.end&&e.end!==e.start);}
+function mins(t){var p=t.split(':');return +p[0]*60+ +p[1];}
+function allDated(){
+  return live().filter(function(e){return e.kind==='date'&&e.start;})
+    .sort(function(a,b){
+      if(a.start!==b.start)return a.start<b.start?-1:1;
+      var x=a.time||'', y=b.time||'';
+      return x<y?-1:x>y?1:0;
+    });
+}
+function dated(){return allDated().filter(vis);}
+function timeText(e){
+  if(!e.time)return '';
+  var x=!!(e.timeEnd&&e.timeEnd<=e.time);
+  return e.time+(x&&e.span==='prev'?' the day before':'')+(e.timeEnd?' to '+e.timeEnd+(x&&e.span!=='prev'?' next day':''):'');
+}
+function dayMin(s){var p=s.split('-');return Date.UTC(+p[0],p[1]-1,+p[2])/60000;}
+function absSpan(e){
+  var d=dayMin(e.start);
+  if(isRange(e))return {s:d,e:dayMin(e.end)+1440};
+  if(!e.time)return {s:d,e:d+1440};
+  var s=mins(e.time), en=e.timeEnd?mins(e.timeEnd):s+60;
+  if(e.timeEnd&&en<=s){if(e.span==='prev')s-=1440;else en+=1440;}
+  return {s:d+s,e:d+en};
+}
+function computeClashes(){
+  var list=allDated().filter(function(e){return !e.done&&lastDay(e)>=today;}), pairs=[], by={};
+  for(var i=0;i<list.length;i++)for(var j=i+1;j<list.length;j++){
+    var a=list[i], b=list[j], lvl;
+    if(a.who===b.who)continue;
+    var mu=a.who==='both'?a:b.who==='both'?b:null, pe=mu===a?b:a;
+    if(mu&&mu.by&&mu.by===pe.who)continue;
+    if(mu&&accepted(pe,mu))continue;
+    var A=absSpan(a), B=absSpan(b);
+    if(!(A.s<B.e&&B.s<A.e))continue;
+    if(isRange(a)||isRange(b)||(a.time&&b.time))lvl='clash';
+    else lvl='same';
+    pairs.push({a:a,b:b,lvl:lvl});
+    (by[a.id]=by[a.id]||[]).push({o:b,lvl:lvl});
+    (by[b.id]=by[b.id]||[]).push({o:a,lvl:lvl});
+  }
+  return {pairs:pairs,by:by};
+}
+function whoTag(w){return '<span class="who"><i class="pip '+w+'"></i>'+WHO[w]+'</span>';}
+function otherName(o){return o.who==='both'?'mutual plan':WHO[o.who];}
+function shortDate(s){var d=parse(s);return WD[d.getDay()]+' '+d.getDate()+' '+MON[d.getMonth()].slice(0,3);}
+function chips(e){
+  var out='';
+  if(e.kind==='date'&&!e.done){
+    if(isLate(e))out+='<span class="chip late">'+lateText(e)+'</span>';
+    else if(e.start<=today)out+='<span class="chip">Today</span>';
+    else if(e.start===addDays(today,1))out+='<span class="chip">Tomorrow</span>';
+  }
+  if(showCl()||view==='flag'||view==='new'||(e.who==='both'&&view!=='mutual'))out+=whoTag(e.who);
+  if(e.who==='both'&&(e.by==='john'||e.by==='mary'))out+='<span>'+(e.was?'Made mutual by ':'Entered by ')+WHO[e.by]+'</span>';
+  if(e.who!=='both'&&e.ask)out+='<span class="chip amber">Second opinion wanted</span>';
+  if(e.who!=='both'&&!e.ask&&(e.ok==='john'||e.ok==='mary'))out+='<span class="chip">Affirmed by '+WHO[e.ok]+'</span>';
+  if(e.who!=='both'&&e.dispute)out+='<span class="chip red">Disputed by '+WHO[e.who==='john'?'mary':'john']+'</span>';
+  if(e.who==='both'&&e.dispute&&(e.by==='john'||e.by==='mary'))out+='<span class="chip red">Disputed by '+WHO[e.by==='john'?'mary':'john']+'</span>';
+  if(e.kind==='date'&&e.time)out+='<span class="tm">'+esc(timeText(e))+'</span>';
+  if(showCl()&&CL.by[e.id])CL.by[e.id].forEach(function(c){
+    out+=c.lvl==='clash'?'<span class="chip clash">Clash with '+esc(otherName(c.o))+': '+esc(c.o.title)+'</span>'
+      :'<span class="chip same">Same day as '+esc(otherName(c.o))+': '+esc(c.o.title)+'</span>';
+  });
+  if(e.kind==='date'&&e.end&&e.end!==e.start)out+='<span>'+esc(shortDate(e.start))+' to '+esc(shortDate(e.end))+'</span>';
+  if(e.okWith)Object.keys(e.okWith).forEach(function(k){
+    var m=byId(k); if(m&&m.who==='both'&&accepted(e,m))out+='<span>OK with '+(m.by?WHO[m.by]+'’s':'the mutual')+' “'+esc(m.title)+'”</span>';
+  });
+  if(e.who==='both')state.entries.forEach(function(x){
+    if(x.mergedInto===e.id&&x.who!=='both')out+='<span>Includes '+WHO[x.who]+'’s “'+esc(x.title)+'”</span>'+(x.who===me?'<button type="button" class="mini" data-unmerge="'+esc(x.id)+'">Unmerge</button>':'');
+  });
+  if(e.note)out+='<span>'+esc(e.note)+'</span>';
+  return out;
+}
+function whenCell(e){
+  var s=parse(e.start);
+  if(e.end&&e.end!==e.start){
+    var n=parse(e.end);
+    var same=s.getMonth()===n.getMonth();
+    return '<div class="when"><span class="wd">'+WD[s.getDay()]+'–'+WD[n.getDay()]+'</span><span class="dn rg">'+s.getDate()+'–'+n.getDate()+(same?'':' '+MON[n.getMonth()].slice(0,3))+'</span></div>';
+  }
+  return '<div class="when"><span class="wd">'+WD[s.getDay()]+'</span><span class="dn">'+s.getDate()+'</span></div>';
+}
+function flagSw(e){
+  if(!me||e.done)return '';
+  if(e.who==='both'&&(!e.by||e.by===me))return '';
+  var f=(e.who===me)?'ask':'dispute', id=esc(e.id);
+  return '<label class="sw" for="s-'+id+'"><input type="checkbox" role="switch" id="s-'+id+'" data-flag="'+f+'" data-fid="'+id+'"'+(e[f]?' checked':'')+'><span>'+(f==='ask'?'Second opinion':'Dispute')+'</span></label>'+(f==='dispute'&&e.ask?'<button type="button" class="mini" data-affirm="'+id+'">Affirm</button>':'');
+}
+function mutSw(e){
+  if(e.done||(e.who==='both'&&!e.was))return '';
+  if(!me||(e.who!==me&&!(e.who==='both'&&e.was===me)))return '';
+  var id=esc(e.id), on=e.who==='both';
+  return '<label class="sw" for="m-'+id+'"><input type="checkbox" role="switch" id="m-'+id+'" data-mut="'+id+'"'+(on?' checked':'')+'><span>'+(on?'Mutually arranged':'Make mutually arranged')+'</span></label>';
+}
+function resolveBtns(e){
+  if(!me||e.who!=='both'||!e.by||e.by===me||e.done||!showCl()||!CL.by[e.id])return '';
+  var out='';
+  CL.by[e.id].forEach(function(c){
+    var o=c.o; if(o.who!==me||o.done)return;
+    var id=esc(o.id), mid=esc(e.id);
+    out+='<span class="resolve"><span class="rl">Your “'+esc(o.title)+'”:</span><button type="button" class="mini" data-merge="'+id+'" data-into="'+mid+'">Same plan? Merge</button><button type="button" class="mini" data-fine="'+id+'" data-with="'+mid+'">Fine by me</button></span>';
+  });
+  return out;
+}
+function row(e){
+  var isD=e.kind==='date', cs=showCl()?CL.by[e.id]:null, mark='', ok=canEdit(e), tk=canTick(e);
+  if(cs)mark=cs.some(function(c){return c.lvl==='clash';})?' hard':' soft';
+  return '<li class="row'+(isD?' dated':'')+(e.done?' done':'')+(tk?'':' theirs')+mark+'" data-id="'+esc(e.id)+'">'+
+    '<label class="tick" for="c-'+esc(e.id)+'"><input type="checkbox" id="c-'+esc(e.id)+'" data-tick="'+esc(e.id)+'"'+(e.done?' checked':'')+(tk?'':' disabled')+' aria-label="Done: '+esc(e.title)+(tk?'':' ('+WHO[e.who]+'’s entry)')+'"></label>'+
+    (isD?whenCell(e):'')+
+    '<div class="what"><span class="title">'+esc(e.title)+(isLate(e)?' <span class="wave" role="img" aria-label="Overdue">👋</span>':'')+(isNew(e)?' <span class="new">NEW</span>':'')+'</span><span class="meta">'+chips(e)+'</span>'+flagSw(e)+mutSw(e)+resolveBtns(e)+'</div>'+
+    (ok?'<div class="acts"><button type="button" class="edit" data-edit="'+esc(e.id)+'" aria-label="Edit '+esc(e.title)+'">Edit</button><button type="button" class="edit del" data-del="'+esc(e.id)+'" aria-label="Delete '+esc(e.title)+'">Delete</button></div>':'<span></span>')+'</li>';
+}
+function section(title,items,inner){
+  var left=items.filter(function(e){return !e.done;}).length;
+  return '<section class="sec"><h2>'+title+'<span>'+(items.length?left+' of '+items.length+' to do':'none yet')+'</span></h2>'+inner+'</section>';
+}
+function plainRows(items){
+  var shown=hideDone?items.filter(function(e){return !e.done;}):items;
+  if(!items.length)return '<p class="empty">Nothing here yet.</p>';
+  if(!shown.length)return '<p class="empty">All done.</p>';
+  return '<ul class="rows">'+shown.map(row).join('')+'</ul>';
+}
+
+/* ---------- render ---------- */
+function isLate(e){
+  if(e.kind!=='date'||!e.start||e.done)return false;
+  if(e.time&&!isRange(e)){
+    var d=parse(e.start), t=mins(e.timeEnd||e.time);
+    if(e.timeEnd&&e.timeEnd<=e.time&&e.span!=='prev')t+=1440;
+    d.setHours(0,t,0,0);
+    return Date.now()>d.getTime();
+  }
+  return lastDay(e)<today;
+}
+function lateText(e){
+  var n=Math.round((dayMin(today)-dayMin(lastDay(e)))/1440);
+  return n<=0?'Earlier today':n===1?'Since yesterday':n+' days overdue';
+}
+function isNew(e){var a=+e.at;return a>0&&Date.now()-a<864e5;}
+function tabNew(v){
+  return live().some(function(e){
+    if(!isNew(e))return false;
+    if(v==='all')return true;
+    if(v==='clash')return !!CL.by[e.id];
+    if(v==='mutual')return e.who==='both';
+    if(v==='flag')return isFlagged(e);
+    if(v==='new')return true;
+    return e.who===v||e.who==='both';
+  });
+}
+function tabCount(v){
+  if(v==='clash')return CL.pairs.length;
+  return live().filter(function(e){
+    if(v==='all')return true;
+    if(v==='mutual')return e.who==='both';
+    if(v==='flag')return isFlagged(e);
+    if(v==='new')return isNew(e);
+    return e.who===v||e.who==='both';
+  }).length;
+}
+function idBar(){
+  if(me)return '<div class="idbar '+me+'"><span class="idl">Signed in as</span><strong>'+WHO[me]+'</strong><button type="button" class="btn" id="signout-btn">Sign out</button></div>';
+  return '<div class="idbar unset" role="alert"><span class="idl">Account not recognised</span><span class="idh">You’re signed in, but this account’s UID doesn’t match JOHN_UID or MARY_UID at the top of app.js. Check them against notes.txt.</span><div class="idc"><button type="button" class="btn primary" id="signout-btn">Sign out</button></div></div>';
+}
+function renderMast(){
+  var d=parse(today), all=live().filter(vis), done=all.filter(function(e){return e.done;}).length;
+  var up=dated().filter(function(e){return !e.done&&lastDay(e)>=today;})[0];
+  var nx='';
+  if(up){
+    var w=up.start<=today?'today':up.start===addDays(today,1)?'tomorrow':shortDate(up.start);
+    nx='<p class="next">Next up: <strong>'+esc(up.title)+'</strong>, '+esc(w)+'</p>';
+  }
+  var pct=all.length?Math.round(done/all.length*100):0;
+  $('mast').innerHTML='<p class="eyebrow"><span>'+(view==='all'?'John &amp; Mary, combined':view==='mutual'?'Mutually arranged only':view==='clash'?'Potential clashes only':view==='flag'?'Flagged entries only':view==='new'?'New entries only, last 24 hours':'')+'</span><b>'+d.getFullYear()+'</b></p>'+
+    '<h1>'+WDL[d.getDay()]+' <em>'+d.getDate()+'</em> '+MON[d.getMonth()]+'</h1>'+idBar()+nx+
+    '<div class="progress"><span><strong>'+done+'</strong> of '+all.length+' done</span><span class="bar"><i style="width:'+pct+'%"></i></span></div>'+
+    '<div class="segs">'+[[['john','John’s Calendar','john'],['mary','Mary’s Calendar','mary'],['all','Combined Calendar','']],[['mutual','Mutually Arranged','both'],['clash','Potential Clashes','']],[['flag','Flagged',''],['new','New','']]].map(function(g,gi){
+      return '<div class="seg" role="group" aria-label="'+(gi?'Show only mutual plans or only clashes':'Whose calendar to show')+'">'+g.map(function(v){
+        return '<button type="button" data-view="'+v[0]+'" aria-pressed="'+(view===v[0]?'true':'false')+'">'+(v[2]?'<i class="pip '+v[2]+'"></i>':'')+v[1]+'<span class="n">'+tabCount(v[0])+'</span>'+(tabNew(v[0])?'<span class="new">NEW</span>':'')+'</button>';
+      }).join('')+'</div>';
+    }).join('')+'</div>'+
+    '<div class="controls"><button type="button" class="btn primary" id="add-btn">Add entry</button>'+
+    '<button type="button" class="btn" id="hide-btn" aria-pressed="'+(hideDone?'true':'false')+'">'+(hideDone?'Show completed':'Hide completed')+'</button>'+
+    '<span class="status" id="status" role="status">'+esc(statusText)+'</span></div>';
+}
+function renderMonths(){
+  var map={};
+  dated().forEach(function(e){
+    var end=lastDay(e), ranged=end!==e.start, s=e.start, guard=0;
+    while(s<=end&&guard++<400){
+      var m=map[s]||(map[s]={n:0,span:false,rs:false,re:false,sw:'',dots:{}});
+      m.n++;
+      if(ranged){m.span=true;if(s===e.start)m.rs=true;if(s===end)m.re=true;m.sw=m.sw&&m.sw!==e.who?'x':e.who;}
+      else{var dt=m.dots[e.who]||(m.dots[e.who]={n:0,undone:0});dt.n++;if(!e.done)dt.undone++;}
+      s=addDays(s,1);
+    }
+  });
+  if(showCl())CL.pairs.forEach(function(p){
+    var s=p.a.start>p.b.start?p.a.start:p.b.start, en=lastDay(p.a)<lastDay(p.b)?lastDay(p.a):lastDay(p.b), g=0;
+    if(s>en){var sw=s;s=en;en=sw;}
+    while(s<=en&&g++<400){if(map[s]&&(p.lvl==='clash'||!map[s].cl))map[s].cl=p.lvl;s=addDays(s,1);}
+  });
+  var t=parse(today), first=new Date(t.getFullYear(),t.getMonth(),1);
+  var lastIdx=first.getFullYear()*12+first.getMonth()+1;
+  dated().forEach(function(e){var d=parse(lastDay(e));lastIdx=Math.max(lastIdx,d.getFullYear()*12+d.getMonth());});
+  var firstIdx=first.getFullYear()*12+first.getMonth();
+  lastIdx=Math.min(lastIdx,firstIdx+11);
+  var html='';
+  for(var idx=firstIdx;idx<=lastIdx;idx++){
+    var y=Math.floor(idx/12), mo=idx%12, days=new Date(y,mo+1,0).getDate();
+    var lead=(new Date(y,mo,1).getDay()+6)%7;
+    html+='<section class="month"><h3>'+MON[mo]+'<span>'+y+'</span></h3><div class="grid">';
+    ['M','T','W','T','F','S','S'].forEach(function(h){html+='<span class="hd">'+h+'</span>';});
+    for(var b=0;b<lead;b++)html+='<span></span>';
+    for(var dd=1;dd<=days;dd++){
+      var k=y+'-'+p2(mo+1)+'-'+p2(dd), m=map[k], cls='day';
+      if(k<today)cls+=' past';
+      if(k===today)cls+=' today';
+      if(m&&m.span)cls+=' span'+(m.rs?' rs':'')+(m.re?' re':'')+(m.sw==='mary'?' m':m.sw==='john'?'':' x');
+      if(m&&m.cl==='clash')cls+=' hard';
+      var lab=dd+' '+MON[mo]+(m?', '+m.n+(m.n===1?' entry':' entries')+(m.cl==='clash'?', clash':''):', add an entry');
+      var dots='';
+      if(m)['john','mary','both'].forEach(function(w){if(m.dots[w])dots+='<i class="'+w+(m.dots[w].undone?'':' done')+'"></i>';});
+      html+='<button type="button" class="'+cls+'" data-day="'+k+'" aria-label="'+lab+'">'+dd+
+        (dots?'<span class="dots">'+dots+'</span>':'')+'</button>';
+    }
+    html+='</div></section>';
+  }
+  $('months').innerHTML=html;
+}
+function spill(e){
+  if(e.kind!=='date'||isRange(e)||!e.time||!e.timeEnd||e.timeEnd>e.time)return null;
+  if(e.span==='prev')return {d:addDays(e.start,-1),t:e.time,text:'Starts '+e.time+', listed under '+shortDate(e.start)};
+  if(e.timeEnd==='00:00')return null;
+  return {d:addDays(e.start,1),t:'',text:'Continues from '+shortDate(e.start)+' until '+e.timeEnd};
+}
+function ptrRow(e,x){
+  var d=parse(x.d);
+  return '<li class="row dated ptr"><span></span><div class="when"><span class="wd">'+WD[d.getDay()]+'</span><span class="dn">'+d.getDate()+'</span></div>'+
+    '<div class="what"><span class="title">'+esc(e.title)+'</span><span class="meta"><span>'+esc(x.text)+'</span></span></div>'+
+    '<button type="button" class="edit" data-go="'+esc(e.id)+'">Go to</button></li>';
+}
+function importBox(){
+  if(!loaded||state.entries.length||!me)return '';
+  return '<div class="import"><strong>Bring your entries across</strong><span class="hint">The online calendar is empty. Choose <b>entries-backup.json</b> (in your Documents folder) to copy your old entries in. You only need to do this once.</span><input type="file" id="import-file" accept=".json,application/json"></div>';
+}
+function renderLists(){
+  var ds=dated(), split=view!=='clash'&&view!=='flag'&&view!=='new';
+  // Overdue entries are lifted out into their own box at the top (normal views only).
+  var od=split?ds.filter(isLate):[];
+  if(split)ds=ds.filter(function(e){return !isLate(e);});
+  var shown=hideDone?ds.filter(function(e){return !e.done;}):ds, inner='', cur='';
+  if(!ds.length)inner='<p class="empty">Nothing here yet.</p>';
+  else if(!shown.length)inner='<p class="empty">All done.</p>';
+  else{
+    var items=[];
+    shown.forEach(function(e){
+      items.push({d:e.start,t:e.time||'',e:e});
+      var x=spill(e);
+      if(x)items.push({d:x.d,t:x.t,e:e,ptr:x});
+    });
+    items.sort(function(a,b){return a.d!==b.d?(a.d<b.d?-1:1):(a.t<b.t?-1:a.t>b.t?1:0);});
+    items.forEach(function(it){
+      var e=it.e, d=parse(it.d), key=MON[d.getMonth()]+' '+d.getFullYear();
+      if(key!==cur){if(cur)inner+='</ul>';inner+='<h3 class="mhead">'+key+'</h3><ul class="rows">';cur=key;}
+      inner+=it.ptr?ptrRow(e,it.ptr):row(e);
+    });
+    inner+='</ul>';
+  }
+  function kind(k){return live().filter(function(e){return e.kind===k&&vis(e);});}
+  var cl='';
+  if(showCl()&&CL.pairs.length){
+    cl='<section class="sec"><h2>Potential clashes<span>'+CL.pairs.length+' to sort out</span></h2><ul class="clist">'+CL.pairs.map(function(p){
+      var s=p.a.start>p.b.start?p.a.start:p.b.start;
+      function one(e){return WHO[e.who]+': '+esc(e.title)+(e.time?' ('+esc(timeText(e))+')':'');}
+      return '<li><button type="button" data-go="'+esc(p.a.id)+'" class="'+(p.lvl==='clash'?'hardline':'softline')+'"><small>'+esc(shortDate(s))+' · '+(p.lvl==='clash'?'Clash':'Same day, no times to compare')+'</small><span>'+one(p.a)+'</span><span>'+one(p.b)+'</span></button></li>';
+    }).join('')+'</ul></section>';
+  }
+  var wk=kind('weekly'), as=kind('asap'), tb=kind('tbc');
+  if(view==='clash'){
+    $('lists').innerHTML=CL.pairs.length?cl+section('Entries involved',ds,inner)
+      :'<p class="empty">No potential clashes at the moment. This view checks every dated entry of John’s against Mary’s and against the mutual plans.</p>';
+    return;
+  }
+  if(view==='flag'||view==='new'){
+    var fp=ds.length?section('On the calendar',ds,inner):'';
+    if(wk.length)fp+=section('Every weekend',wk,plainRows(wk));
+    if(as.length)fp+=section('As soon as possible',as,plainRows(as));
+    if(tb.length)fp+=section('No date yet',tb,plainRows(tb));
+    $('lists').innerHTML=fp||'<p class="empty">'+(view==='new'?'Nothing has been added in the last 24 hours.':'Nothing is flagged at the moment.')+'</p>';
+    return;
+  }
+  var odh='';
+  if(od.length){
+    od.sort(function(a,b){return lastDay(a)<lastDay(b)?-1:lastDay(a)>lastDay(b)?1:0;});
+    odh='<section class="sec overdue"><h2>Overdue<span>'+od.length+(od.length===1?' needs':' need')+' sorting</span></h2><ul class="rows">'+od.map(row).join('')+'</ul></section>';
+  }
+  $('lists').innerHTML=importBox()+odh+cl+section('On the calendar',ds,inner)+
+    section('Every weekend',wk,plainRows(wk))+
+    section('As soon as possible',as,plainRows(as))+
+    section('No date yet',tb,plainRows(tb));
+}
+function renderAll(){
+  if(!booted)return;
+  today=iso(new Date());CL=computeClashes();renderMast();renderMonths();renderLists();
+}
+
+/* ---------- form ---------- */
+function openForm(entry,presetDate){
+  if(!entry&&!me){
+    formOpen=false; editingId=null;
+    $('formwrap').innerHTML='<p class="err" role="alert">This account isn’t matched to John or Mary yet, so entries can’t be added. Check JOHN_UID and MARY_UID at the top of app.js.</p>';
+    return;
+  }
+  editingId=entry?entry.id:null; formOpen=true;
+  var k=entry?(entry.kind==='date'&&entry.end&&entry.end!==entry.start?'range':entry.kind):'date';
+  function opt(v,l){return '<option value="'+v+'"'+(k===v?' selected':'')+'>'+l+'</option>';}
+  $('formwrap').innerHTML='<form class="entry" id="entry-form" novalidate>'+
+    '<h2>'+(entry?'Edit entry':'Add an entry')+'</h2>'+
+    '<div class="field"><label for="f-title">What</label><input id="f-title" type="text" maxlength="120" autocomplete="off" value="'+esc(entry?entry.title:'')+'"></div>'+
+    '<div class="field"><label for="f-who">Whose</label><select id="f-who">'+
+      ['john','mary','both'].filter(function(w){return w==='both'||w===me||(entry&&entry.who===w);}).map(function(w){var cur=entry?entry.who:(view==='mutual'?'both':me);return '<option value="'+w+'"'+(cur===w?' selected':'')+'>'+(w==='both'?'Mutual (both of us)':WHO[w])+'</option>';}).join('')+'</select></div>'+
+    '<div class="field" id="f-by-w"><label for="f-by">Entered by</label><select id="f-by">'+
+      ['john','mary'].filter(function(w){var keep=entry&&entry.by?entry.by:me;return !keep||w===keep;}).map(function(w){var cur=entry&&entry.by?entry.by:(me||(view==='mary'?'mary':'john'));return '<option value="'+w+'"'+(cur===w?' selected':'')+'>'+WHO[w]+'</option>';}).join('')+'</select></div>'+
+    '<div class="field"><label for="f-kind">When</label><select id="f-kind">'+
+      opt('date','On a date')+opt('range','Over several days')+opt('asap','As soon as possible')+opt('weekly','Every weekend')+opt('tbc','No date yet')+'</select></div>'+
+    '<div class="pair" id="f-dates"><div class="field"><label for="f-start" id="f-start-l">Date</label><input id="f-start" type="date" value="'+esc(entry&&entry.start?entry.start:(presetDate||''))+'"></div>'+
+      '<div class="field" id="f-end-w"><label for="f-end">To</label><input id="f-end" type="date" value="'+esc(entry&&entry.end?entry.end:'')+'"></div></div>'+
+    '<div class="pair" id="f-times"><div class="field"><label for="f-time">Start time (optional)</label><input id="f-time" type="time" value="'+esc(entry&&entry.time?entry.time:'')+'"></div>'+
+      '<div class="field"><label for="f-time-end">End time (optional)</label><input id="f-time-end" type="time" value="'+esc(entry&&entry.timeEnd?entry.timeEnd:'')+'"></div></div>'+
+    '<div class="field" id="f-span-w"><label for="f-span">Runs past midnight</label><select id="f-span"><option value="next"'+(entry&&entry.span==='prev'?'':' selected')+'>Starts on this date, ends next day</option><option value="prev"'+(entry&&entry.span==='prev'?' selected':'')+'>Ends on this date, starts day before</option></select></div>'+
+    '<div class="field"><label for="f-note">Note (optional)</label><input id="f-note" type="text" maxlength="80" autocomplete="off" value="'+esc(entry&&entry.note?entry.note:'')+'"></div>'+
+    '<p class="err" id="f-err" role="alert"></p>'+
+    '<div class="actions"><button type="submit" class="btn primary">'+(entry?'Save changes':'Add to calendar')+'</button>'+
+      '<button type="button" class="btn" id="f-cancel">Cancel</button>'+
+      (entry?'<button type="button" class="btn danger" id="f-remove">Remove entry</button>':'')+'</div></form>';
+  syncKind();
+  $('formwrap').scrollIntoView({block:'start',behavior:'auto'});
+  if(!presetDate||entry)$('f-title').focus();else $('f-title').focus({preventScroll:true});
+}
+function syncKind(){
+  var k=$('f-kind').value, isD=k==='date'||k==='range';
+  $('f-dates').hidden=!isD;
+  $('f-end-w').hidden=k!=='range';
+  $('f-times').hidden=k!=='date';
+  var st=$('f-time').value, et=$('f-time-end').value;
+  $('f-span-w').hidden=!(k==='date'&&st&&et&&et<=st);
+  $('f-by-w').hidden=$('f-who').value!=='both';
+  $('f-dates').className='pair'+(k==='range'?'':' one');
+  $('f-start-l').textContent=k==='range'?'From':'Date';
+}
+function closeForm(){formOpen=false;editingId=null;$('formwrap').innerHTML='';}
+function submitForm(){
+  var title=$('f-title').value.trim(), k=$('f-kind').value, start=$('f-start').value, end=$('f-end').value, note=$('f-note').value.trim();
+  var who=$('f-who').value, tm=k==='date'?$('f-time').value:'', te=k==='date'?$('f-time-end').value:'';
+  var err='';
+  if(!title)err='Give the entry a name.';
+  else if((k==='date'||k==='range')&&!start)err='Pick a date, or change When to "No date yet".';
+  else if(k==='range'&&!end)err='Pick the last day too.';
+  else if(k==='range'&&end<start)err='The last day is before the first day.';
+  else if(te&&!tm)err='Add a start time, or clear the end time.';
+  if(err){$('f-err').textContent=err;return;}
+  var e=editingId?byId(editingId):null;
+  if(!e){e={id:newId(),done:false,at:Date.now()};state.entries.push(e);}
+  e.title=title; e.kind=k==='range'?'date':k;
+  var nw=WHO[who]?who:(me||'john');
+  if(e.who&&e.who!==nw){delete e.ask;delete e.dispute;delete e.ok;}
+  if(nw!=='both')delete e.was;
+  e.who=nw;
+  delete e.by;
+  if(e.who==='both'){e.by=$('f-by').value==='mary'?'mary':'john';}
+  delete e.start; delete e.end; delete e.note; delete e.time; delete e.timeEnd; delete e.span;
+  if(tm){e.time=tm;if(te)e.timeEnd=te;}
+  if(tm&&te&&te<=tm&&$('f-span').value==='prev')e.span='prev';
+  if(e.kind==='date'){e.start=start;if(k==='range'&&end!==start)e.end=end;}
+  if(note)e.note=note;
+  var id=e.id;
+  closeForm(); save(e);
+  if(!vis(e)){view='all';lsSet(VIEW,'all');}
+  renderAll(); reveal(id);
+}
+function reveal(id){
+  var r=document.querySelector('.row[data-id="'+id+'"]');
+  if(!r)return false;
+  r.scrollIntoView({block:'center',behavior:'auto'});
+  r.classList.remove('flash'); void r.offsetWidth; r.classList.add('flash');
+  return true;
+}
+
+/* ---------- events ---------- */
+document.addEventListener('change',function(ev){
+  var t=ev.target;
+  if(t.id==='import-file'||t.id==='import-file2'){if(t.files&&t.files[0])importFile(t.files[0]);t.value='';return;}
+  if(t.dataset&&t.dataset.mut){
+    var mu=byId(t.dataset.mut); if(!mu)return;
+    if(!me||(mu.who!==me&&!(mu.who==='both'&&mu.was===me))){renderAll();return;}
+    if(t.checked&&mu.who!=='both'){mu.was=mu.who;mu.who='both';delete mu.ask;delete mu.dispute;delete mu.ok;if(me)mu.by=me;else delete mu.by;}
+    else if(!t.checked&&mu.who==='both'&&mu.was){mu.who=mu.was;delete mu.was;delete mu.by;}
+    save(mu); renderAll();
+    var ma=$('m-'+mu.id); if(ma)ma.focus({preventScroll:true});
+  }else if(t.dataset&&t.dataset.flag){
+    var fe=byId(t.dataset.fid); if(!fe)return;
+    if(t.checked)fe[t.dataset.flag]=true;else delete fe[t.dataset.flag];
+    if(t.dataset.flag==='ask')delete fe.ok;
+    save(fe); renderAll();
+    var sa=$('s-'+fe.id); if(sa)sa.focus({preventScroll:true});
+  }else if(t.dataset&&t.dataset.tick){
+    var e=byId(t.dataset.tick); if(!e)return;
+    if(!canTick(e)){t.checked=!!e.done;return;}
+    e.done=t.checked; save(e); renderAll();
+    var again=$('c-'+e.id); if(again)again.focus({preventScroll:true});
+  }else if(t.id==='f-kind'||t.id==='f-who'||t.id==='f-time'||t.id==='f-time-end')syncKind();
+});
+document.addEventListener('submit',function(ev){ev.preventDefault();if(ev.target.id==='entry-form')submitForm();});
+document.addEventListener('click',function(ev){
+  var t=ev.target.closest('button'); if(!t)return;
+  if(t.id==='signout-btn'){closeForm();signOut(auth);}
+  else if(t.id==='add-btn'){openForm(null,null);}
+  else if(t.id==='hide-btn'){hideDone=!hideDone;lsSet(HIDE,hideDone?'1':'0');renderAll();}
+  else if(t.id==='f-cancel'){closeForm();}
+  else if(t.id==='f-remove'){
+    if(t.dataset.armed){
+      var gid=editingId, ge=byId(gid);
+      if(ge&&!canEdit(ge)){closeForm();return;}
+      state.entries=state.entries.filter(function(e){return e.id!==gid;});
+      closeForm(); drop(gid); renderAll();
+    }else{t.dataset.armed='1';t.textContent='Tap again to remove';}
+  }
+  else if(t.dataset.merge){
+    var me1=byId(t.dataset.merge), into=byId(t.dataset.into);
+    if(me1&&into&&me1.who===me&&into.who==='both'){me1.mergedInto=into.id;save(me1);renderAll();reveal(into.id);}
+  }
+  else if(t.dataset.fine){
+    var fe1=byId(t.dataset.fine), wm=byId(t.dataset.with);
+    if(fe1&&wm&&fe1.who===me&&wm.who==='both'){var ow={};if(fe1.okWith)Object.keys(fe1.okWith).forEach(function(k){if(byId(k))ow[k]=fe1.okWith[k];});ow[wm.id]=sig(wm)+'#'+sig(fe1);fe1.okWith=ow;save(fe1);renderAll();reveal(fe1.id);}
+  }
+  else if(t.dataset.unmerge){
+    var ue=byId(t.dataset.unmerge);
+    if(ue&&ue.who===me){delete ue.mergedInto;save(ue);renderAll();reveal(ue.id);}
+  }
+  else if(t.dataset.del){
+    var de=byId(t.dataset.del);
+    if(!de||!canEdit(de))return;
+    if(t.dataset.armed){
+      if(editingId===de.id)closeForm();
+      state.entries=state.entries.filter(function(e){return e.id!==de.id;});
+      drop(de.id); renderAll();
+    }else{
+      t.dataset.armed='1'; t.textContent='Sure?';
+      setTimeout(function(){if(t.isConnected&&t.dataset.armed){delete t.dataset.armed;t.textContent='Delete';}},4000);
+    }
+  }
+  else if(t.dataset.affirm){
+    var ae=byId(t.dataset.affirm);
+    if(ae&&me&&ae.who!==me){delete ae.ask;ae.ok=me;save(ae);renderAll();}
+  }
+  else if(t.dataset.view){view=t.dataset.view;lsSet(VIEW,view);renderAll();}
+  else if(t.dataset.go){reveal(t.dataset.go);}
+  else if(t.dataset.edit){var e=byId(t.dataset.edit);if(e&&canEdit(e))openForm(e,null);}
+  else if(t.dataset.day){
+    var k=t.dataset.day, hit=dated().filter(function(e){return e.start<=k&&lastDay(e)>=k;});
+    var shown=false;
+    for(var i=0;i<hit.length&&!shown;i++)shown=reveal(hit[i].id);
+    if(!shown)openForm(null,k);
+  }
+});
+
+/* ---------- sign in ---------- */
+function friendly(code){
+  if(code==='auth/invalid-credential'||code==='auth/wrong-password'||code==='auth/user-not-found'||code==='auth/invalid-email')return 'That email or password isn’t right.';
+  if(code==='auth/missing-password')return 'Type your password.';
+  if(code==='auth/too-many-requests')return 'Too many tries. Wait a few minutes and try again.';
+  if(code==='auth/network-request-failed')return 'No internet connection. Check your Wi-Fi or data.';
+  if(code==='auth/unauthorized-domain')return 'This web address isn’t on the Authorized domains list in Firebase (see point 36).';
+  if(code==='auth/invalid-api-key'||code==='auth/api-key-not-valid.-please-pass-a-valid-api-key.')return 'The Firebase config at the top of app.js isn’t right. Paste it again from notes.txt.';
+  return 'Sign-in failed ('+code+').';
+}
+$('login-form').addEventListener('submit',function(ev){
+  ev.preventDefault();
+  var email=$('login-email').value.trim(), pw=$('login-password').value;
+  $('login-error').textContent='';
+  if(!email){$('login-error').textContent='Type your email address.';return;}
+  var btn=$('login-btn'); btn.disabled=true; btn.textContent='Signing in…';
+  signInWithEmailAndPassword(auth,email,pw).catch(function(err){
+    $('login-error').textContent=friendly(err&&err.code);
+  }).finally(function(){btn.disabled=false;btn.textContent='Sign in';});
+});
+
+function boot(){
+  if(booted)return;
+  booted=true;
+  $('app').innerHTML='<header class="mast" id="mast"></header><div class="months" id="months" aria-label="Month view"></div>'+
+    '<p class="hint">Tap a day to jump to its entries, or to add one on that date.</p><div id="formwrap"></div><div id="lists" style="display:flex;flex-direction:column;gap:32px"></div>'+
+    '<p class="foot"><label for="import-file2">Import entries<input type="file" id="import-file2" accept=".json,application/json" hidden></label></p>';
+  setInterval(renderAll,600000);
+}
+
+onAuthStateChanged(auth,function(user){
+  $('loading').hidden=true;
+  if(user){
+    me=user.uid===JOHN_UID?'john':user.uid===MARY_UID?'mary':null;
+    if(me){view=me;lsSet(VIEW,me);} // always open on your own calendar
+    $('login-screen').hidden=true;
+    $('app-screen').hidden=false;
+    $('login-password').value='';
+    boot(); renderAll(); listen();
+  }else{
+    if(unsub){unsub();unsub=null;}
+    me=null; state.entries=[]; loaded=false;
+    $('app-screen').hidden=true;
+    $('login-screen').hidden=false;
+  }
+});
+
+/* ---------- offline support ---------- */
+if('serviceWorker' in navigator){
+  navigator.serviceWorker.register('./sw.js').catch(function(){});
+}

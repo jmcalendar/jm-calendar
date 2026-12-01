@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mary &amp; John's Calendar</title>
+<meta name="theme-color" content="#0E6B53">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Calendar">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/png" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..600;1,9..144,400..600&amp;family=Hanken+Grotesk:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<div id="loading" class="loading">Loading the calendar…</div>
+
+<main id="login-screen" class="login" hidden>
+  <form id="login-form" class="entry login-card" novalidate>
+    <h1>Mary &amp; John's <em>Calendar</em></h1>
+    <p class="hint">Sign in to see your calendar.</p>
+    <div class="field">
+      <label for="login-email">Email</label>
+      <input id="login-email" type="email" autocomplete="username" inputmode="email" autocapitalize="off" spellcheck="false">
+    </div>
+    <div class="field">
+      <label for="login-password">Password</label>
+      <input id="login-password" type="password" autocomplete="current-password">
+    </div>
+    <p class="err" id="login-error" role="alert"></p>
+    <div class="actions"><button type="submit" class="btn primary" id="login-btn">Sign in</button></div>
+  </form>
+</main>
+
+<div id="app-screen" hidden><div id="app"></div></div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>
