@@ -1,6 +1,6 @@
 // JC's Calendar: online version (GitHub Pages + Firebase)
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
-import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
+import { getAuth, signInWithEmailAndPassword, sendPasswordResetEmail, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import { initializeFirestore, getFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, deleteDoc, updateDoc, arrayRemove, deleteField, onSnapshot, writeBatch } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 import { firebaseConfig, JOHN_UID, MARY_UID } from './config.js';
@@ -718,12 +718,33 @@ function friendly(code){
 $('login-form').addEventListener('submit',function(ev){
   ev.preventDefault();
   var email=$('login-email').value.trim(), pw=$('login-password').value;
-  $('login-error').textContent='';
+  $('login-error').textContent=''; $('login-msg').textContent='';
   if(!email){$('login-error').textContent='Type your email address.';return;}
   var btn=$('login-btn'); btn.disabled=true; btn.textContent='Signing in…';
   signInWithEmailAndPassword(auth,email,pw).catch(function(err){
     $('login-error').textContent=friendly(err&&err.code);
   }).finally(function(){btn.disabled=false;btn.textContent='Sign in';});
+});
+
+// Show / hide the password while typing.
+$('pw-toggle').addEventListener('click',function(){
+  var pw=$('login-password'), show=pw.type==='password';
+  pw.type=show?'text':'password';
+  this.setAttribute('aria-pressed',show?'true':'false');
+  this.setAttribute('aria-label',show?'Hide password':'Show password');
+  pw.focus({preventScroll:true});
+});
+// Forgot password: Firebase emails a reset link to the address typed in the Email box.
+$('forgot-btn').addEventListener('click',function(){
+  var email=$('login-email').value.trim(), btn=this;
+  $('login-error').textContent=''; $('login-msg').textContent='';
+  if(!email){$('login-error').textContent='Type your email address first, then tap Forgot password.';$('login-email').focus();return;}
+  btn.disabled=true;
+  sendPasswordResetEmail(auth,email).then(function(){
+    $('login-msg').textContent='If that address belongs to John or Mary, a reset link is on its way. Check your inbox, and your spam folder.';
+  }).catch(function(err){
+    $('login-error').textContent=friendly(err&&err.code);
+  }).finally(function(){btn.disabled=false;});
 });
 
 function boot(){
@@ -742,7 +763,7 @@ onAuthStateChanged(auth,function(user){
     if(me){view=me;lsSet(VIEW,me);} // always open on your own calendar
     $('login-screen').hidden=true;
     $('app-screen').hidden=false;
-    $('login-password').value='';
+    $('login-password').value=''; $('login-password').type='password'; $('login-msg').textContent='';
     boot(); renderAll(); listen();
   }else{
     if(unsub){unsub();unsub=null;}

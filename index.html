@@ -30,10 +30,17 @@
     </div>
     <div class="field">
       <label for="login-password">Password</label>
-      <input id="login-password" type="password" autocomplete="current-password">
+      <div class="pw">
+        <input id="login-password" type="password" autocomplete="current-password">
+        <button type="button" id="pw-toggle" class="pw-eye" aria-label="Show password" aria-pressed="false">
+          <svg class="eye-open" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+          <svg class="eye-shut" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4 4l16 16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+      </div>
     </div>
     <p class="err" id="login-error" role="alert"></p>
-    <div class="actions"><button type="submit" class="btn primary" id="login-btn">Sign in</button></div>
+    <p class="ok" id="login-msg" role="status"></p>
+    <div class="actions"><button type="submit" class="btn primary" id="login-btn">Sign in</button><button type="button" class="linkbtn" id="forgot-btn">Forgot password?</button></div>
   </form>
 </main>
 
