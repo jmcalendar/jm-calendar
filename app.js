@@ -899,6 +899,13 @@ function boot(){
   $('app').innerHTML='<header class="mast" id="mast"></header><div class="months" id="months" aria-label="Month view"></div>'+
     '<p class="hint">Tap any day to add an entry on that date. Scroll sideways for the rest of this year and next. <button type="button" class="linkbtn" id="now-btn">Back to this month</button></p><div id="formwrap"></div><div id="lists" style="display:flex;flex-direction:column;gap:32px"></div>'+
     '<p class="foot"><label for="import-file2">Import entries<input type="file" id="import-file2" accept=".json,application/json" hidden></label></p>';
+  // Floating "back to top" button: shows once you've scrolled down, sits bottom-right.
+  var fab=document.createElement('button');
+  fab.type='button'; fab.id='top-fab'; fab.className='fab'; fab.setAttribute('aria-label','Back to top'); fab.textContent='↑';
+  fab.addEventListener('click',function(){window.scrollTo({top:0,behavior:'smooth'});});
+  document.body.appendChild(fab);
+  var onScroll=function(){fab.classList.toggle('show',window.scrollY>600&&!$('app-screen').hidden);};
+  window.addEventListener('scroll',onScroll,{passive:true}); onScroll();
   setInterval(renderAll,600000);
 }
 
