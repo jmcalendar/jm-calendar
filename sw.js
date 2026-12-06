@@ -1,6 +1,6 @@
 // JC's Calendar service worker: lets the app open without a connection.
 // After changing any file, bump the number below (v1 to v2) so phones pick up the new version.
-const CACHE = 'jm-cal-v16';
+const CACHE = 'jm-cal-v17';
 const FILES = ['./', './index.html', './style.css', './app.js', './config.js', './manifest.json', './icon-192.png', './icon-512.png'];
 const EXTRA_HOSTS = ['www.gstatic.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 
@@ -23,8 +23,13 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin && !EXTRA_HOSTS.includes(url.hostname)) return;
+  // Our own files: always ask GitHub whether they've changed (skips the 10-minute browser cache),
+  // so an update shows the next time the app is opened. Fonts and Firebase files use the normal cache.
+  const fresh = url.origin === self.location.origin
+    ? fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' })
+    : fetch(req);
   e.respondWith(
-    fetch(req)
+    fresh
       .then((res) => {
         if (res && (res.ok || res.type === 'opaque')) {
           const copy = res.clone();
