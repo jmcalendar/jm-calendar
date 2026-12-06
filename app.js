@@ -11,7 +11,7 @@ let db;
 try { db = initializeFirestore(fbApp, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) }); }
 catch (e) { db = getFirestore(fbApp); }
 
-const HIDE='jc-cal-hide', VIEW='jc-cal-view';
+const HIDE='jc-cal-hide', VIEW='jc-cal-view', ODHIDE='jc-cal-od-hide';
 const WHO={john:'John',mary:'Mary',both:'Mutual'};
 const WD=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const WDL=['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
@@ -29,10 +29,10 @@ function newId(){return 'e'+Date.now().toString(36)+Math.random().toString(36).s
 
 /* ---------- state ---------- */
 var state={entries:[]}, loaded=false, booted=false, unsub=null;
-var view=lsGet(VIEW); if(['john','mary','mutual','clash','flag','new'].indexOf(view)<0)view='all';
+var view=lsGet(VIEW); if(['john','mary','mutual','clash','flag','new','overdue'].indexOf(view)<0)view='all';
 var CL={pairs:[],by:{}};
 var me=null;
-var hideDone=lsGet(HIDE)==='1';
+var hideDone=lsGet(HIDE)==='1', odHidden=lsGet(ODHIDE)==='1';
 var editingId=null, formOpen=false;
 var openCmt=null, cmtDraft='', monthsPlaced=false, showOld=false;
 var statusText='Loading…';
@@ -148,6 +148,7 @@ function vis(e){
   if(view==='clash')return !!CL.by[e.id];
   if(view==='flag')return isFlagged(e);
   if(view==='new')return isNew(e);
+  if(view==='overdue')return isLate(e);
   return e.who===view||e.who==='both';
 }
 function isRange(e){return !!(e.end&&e.end!==e.start);}
@@ -336,6 +337,7 @@ function tabNew(v){
     if(v==='mutual')return e.who==='both';
     if(v==='flag')return isFlagged(e);
     if(v==='new')return true;
+    if(v==='overdue')return isLate(e);
     return e.who===v||e.who==='both';
   });
 }
@@ -346,6 +348,7 @@ function tabCount(v){
     if(v==='mutual')return e.who==='both';
     if(v==='flag')return isFlagged(e);
     if(v==='new')return isNew(e);
+    if(v==='overdue')return isLate(e);
     return e.who===v||e.who==='both';
   }).length;
 }
@@ -362,12 +365,12 @@ function renderMast(){
     nx='<p class="next">Next up: <strong>'+esc(up.title)+'</strong>, '+esc(w)+'</p>';
   }
   var pct=all.length?Math.round(done/all.length*100):0;
-  $('mast').innerHTML='<p class="eyebrow"><span>'+(view==='all'?'John &amp; Mary, combined':view==='mutual'?'Mutually arranged only':view==='clash'?'Potential clashes only':view==='flag'?'Flagged entries only':view==='new'?'New entries only, last 24 hours':'')+'</span><b>'+d.getFullYear()+'</b></p>'+
+  $('mast').innerHTML='<p class="eyebrow"><span>'+(view==='all'?'John &amp; Mary, combined':view==='mutual'?'Mutually arranged only':view==='clash'?'Potential clashes only':view==='flag'?'Flagged entries only':view==='new'?'New entries only, last 24 hours':view==='overdue'?'Overdue entries only':'')+'</span><b>'+d.getFullYear()+'</b></p>'+
     '<h1>'+WDL[d.getDay()]+' <em>'+d.getDate()+'</em> '+MON[d.getMonth()]+'</h1>'+idBar()+nx+
     '<div class="progress"><span><strong>'+done+'</strong> of '+all.length+' done</span><span class="bar"><i style="width:'+pct+'%"></i></span></div>'+
-    '<div class="segs">'+[[['john','John’s Calendar','john'],['mary','Mary’s Calendar','mary'],['all','Combined Calendar','']],[['mutual','Mutually Arranged','both'],['clash','Potential Clashes','']],[['flag','Flagged',''],['new','New','']]].map(function(g,gi){
+    '<div class="segs">'+[[['john','John’s Calendar','john'],['mary','Mary’s Calendar','mary'],['all','Combined Calendar','']],[['mutual','Mutually Arranged','both'],['clash','Potential Clashes','']],[['flag','Flagged',''],['new','New',''],['overdue','Overdue','']]].map(function(g,gi){
       return '<div class="seg" role="group" aria-label="'+(gi?'Show only mutual plans or only clashes':'Whose calendar to show')+'">'+g.map(function(v){
-        return '<button type="button" data-view="'+v[0]+'" aria-pressed="'+(view===v[0]?'true':'false')+'">'+(v[2]?'<i class="pip '+v[2]+'"></i>':'')+v[1]+'<span class="n">'+tabCount(v[0])+'</span>'+(tabNew(v[0])?'<span class="new">NEW</span>':'')+'</button>';
+        return '<button type="button" data-view="'+v[0]+'"'+(v[0]==='overdue'&&tabCount('overdue')?' class="late"':'')+' aria-pressed="'+(view===v[0]?'true':'false')+'">'+(v[2]?'<i class="pip '+v[2]+'"></i>':'')+v[1]+'<span class="n">'+tabCount(v[0])+'</span>'+(tabNew(v[0])?'<span class="new">NEW</span>':'')+'</button>';
       }).join('')+'</div>';
     }).join('')+'</div>'+
     '<div class="controls"><button type="button" class="btn primary" id="add-btn">Add entry</button>'+
@@ -447,7 +450,7 @@ function isOld(e){
   return +e.doneAt>0&&Date.now()-e.doneAt>30*864e5;
 }
 function renderLists(){
-  var ds=dated(), split=view!=='clash'&&view!=='flag'&&view!=='new';
+  var ds=dated(), split=view!=='clash'&&view!=='flag'&&view!=='new'&&view!=='overdue';
   var oldN=0;
   function tidy(list){if(!split||showOld)return list;var keep=list.filter(function(e){return !isOld(e);});oldN+=list.length-keep.length;return keep;}
   ds=tidy(ds);
@@ -487,6 +490,12 @@ function renderLists(){
       :'<p class="empty">No potential clashes at the moment. This view checks every dated entry of John’s against Mary’s and against the mutual plans.</p>';
     return;
   }
+  if(view==='overdue'){
+    var ol=ds.slice().sort(function(a,b){return lastDay(a)<lastDay(b)?-1:lastDay(a)>lastDay(b)?1:0;});
+    $('lists').innerHTML=ol.length?'<section class="sec overdue"><h2>Overdue<span>'+ol.length+(ol.length===1?' needs':' need')+' sorting</span></h2><ul class="rows">'+ol.map(row).join('')+'</ul></section>'
+      :'<p class="empty">Nothing is overdue. Well done.</p>';
+    return;
+  }
   if(view==='flag'||view==='new'){
     var fp=ds.length?section('On the calendar',ds,inner):'';
     if(wk.length)fp+=section('Every weekend',wk,plainRows(wk));
@@ -498,7 +507,10 @@ function renderLists(){
   var odh='';
   if(od.length){
     od.sort(function(a,b){return lastDay(a)<lastDay(b)?-1:lastDay(a)>lastDay(b)?1:0;});
-    odh='<section class="sec overdue"><h2>Overdue<span>'+od.length+(od.length===1?' needs':' need')+' sorting</span></h2><ul class="rows">'+od.map(row).join('')+'</ul></section>';
+    // Hide / Show is remembered on this device until changed.
+    odh='<section class="sec overdue'+(odHidden?' shut':'')+'"><h2>Overdue<span>'+od.length+(od.length===1?' needs':' need')+' sorting'+
+      '<button type="button" class="linkbtn odt" id="od-btn" aria-expanded="'+(odHidden?'false':'true')+'">'+(odHidden?'Show':'Hide')+'</button></span></h2>'+
+      (odHidden?'':'<ul class="rows">'+od.map(row).join('')+'</ul>')+'</section>';
   }
   var olderBtn=oldN||showOld?'<p class="older"><button type="button" class="linkbtn" id="old-btn">'+(showOld?'Hide older completed entries':'Show '+oldN+' older completed '+(oldN===1?'entry':'entries')+' (done over 30 days ago)')+'</button></p>':'';
   $('lists').innerHTML=importBox()+odh+cl+section('On the calendar',ds,inner)+
@@ -712,6 +724,7 @@ document.addEventListener('click',function(ev){
   }
   else if(t.id==='now-btn'){jumpToNow();}
   else if(t.id==='old-btn'){showOld=!showOld;renderAll();}
+  else if(t.id==='od-btn'){odHidden=!odHidden;lsSet(ODHIDE,odHidden?'1':'0');renderAll();var ob=$('od-btn');if(ob)ob.focus({preventScroll:true});}
   else if(t.dataset.view){view=t.dataset.view;lsSet(VIEW,view);renderAll();}
   else if(t.dataset.go){reveal(t.dataset.go);}
   else if(t.dataset.edit){var e=byId(t.dataset.edit);if(e&&canEdit(e))openForm(e,null);}
