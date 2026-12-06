@@ -1,7 +1,7 @@
 // JC's Calendar: online version (GitHub Pages + Firebase)
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js';
 import { getAuth, signInWithEmailAndPassword, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
-import { initializeFirestore, getFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, deleteDoc, onSnapshot, writeBatch } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
+import { initializeFirestore, getFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, deleteDoc, updateDoc, arrayRemove, deleteField, onSnapshot, writeBatch } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
 import { firebaseConfig, JOHN_UID, MARY_UID } from './config.js';
 
@@ -34,6 +34,7 @@ var CL={pairs:[],by:{}};
 var me=null;
 var hideDone=lsGet(HIDE)==='1';
 var editingId=null, formOpen=false;
+var openCmt=null, cmtDraft='', monthsPlaced=false;
 var statusText='Loading…';
 var today=iso(new Date());
 
@@ -52,6 +53,33 @@ function save(e){
 function drop(id){
   setStatus('Saving…');
   deleteDoc(doc(db,'entries',id)).catch(failed);
+}
+// Comments live in a map (cm) keyed by comment id, and each one is written on its own,
+// so two people commenting at once never overwrite each other.
+// Deleting keeps a marker ("John deleted a comment") but removes the words.
+function addComment(id,text){
+  var u={}, cid='c'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+  u['cm.'+cid]={by:me,at:Date.now(),text:text};
+  setStatus('Saving…');
+  updateDoc(doc(db,'entries',id),u).catch(failed);
+}
+function removeComment(id,c){
+  var u={};
+  if(c.legacy){ // an early comment from the first version: move it across as a deleted marker
+    u.comments=arrayRemove(c.raw);
+    u['cm.'+c.cid]={by:c.by,at:c.at,del:Date.now()};
+  }else{
+    u['cm.'+c.cid+'.text']=deleteField();
+    u['cm.'+c.cid+'.del']=Date.now();
+  }
+  setStatus('Saving…');
+  updateDoc(doc(db,'entries',id),u).catch(failed);
+}
+function cmtList(e){
+  var out=[];
+  if(Array.isArray(e.comments))e.comments.forEach(function(c,i){if(c)out.push({cid:'old'+(+c.at||i),by:c.by,at:c.at,text:c.text,legacy:true,raw:c});});
+  if(e.cm&&typeof e.cm==='object')Object.keys(e.cm).forEach(function(k){var c=e.cm[k];if(c)out.push({cid:k,by:c.by,at:c.at,text:c.text,del:c.del});});
+  return out.sort(function(a,b){return (+a.at||0)-(+b.at||0);});
 }
 function listen(){
   if(unsub)return;
@@ -107,7 +135,9 @@ function accepted(p,mu){return !!(p.okWith&&p.okWith[mu.id]===sig(mu)+'#'+sig(p)
 // A mutual entry can only be edited or removed by whoever made it mutual; either of you can tick it.
 function canEdit(e){return !!me&&(e.who===me||(e.who==='both'&&(!e.by||e.by===me)));}
 // Flagged: a second opinion or dispute on a personal entry, or a dispute on a mutual one.
-function isFlagged(e){return e.who==='both'?!!e.dispute:!!(e.ask||e.dispute);}
+// A mutual entry is a request: it waits for the other person's OK (or a Dispute).
+function awaitingOk(e){return e.who==='both'&&(e.by==='john'||e.by==='mary')&&!e.ok&&!e.dispute;}
+function isFlagged(e){return e.who==='both'?!!(e.dispute||awaitingOk(e)):!!(e.ask||e.dispute);}
 function canTick(e){return !!me&&(e.who===me||e.who==='both');}
 function byId(id){for(var i=0;i<state.entries.length;i++)if(state.entries[i].id===id)return state.entries[i];return null;}
 function lastDay(e){return e.end||e.start;}
@@ -176,9 +206,12 @@ function chips(e){
   if(showCl()||view==='flag'||view==='new'||(e.who==='both'&&view!=='mutual'))out+=whoTag(e.who);
   if(e.who==='both'&&(e.by==='john'||e.by==='mary'))out+='<span>'+(e.was?'Made mutual by ':'Entered by ')+WHO[e.by]+'</span>';
   if(e.who!=='both'&&e.ask)out+='<span class="chip amber">Second opinion wanted</span>';
-  if(e.who!=='both'&&!e.ask&&(e.ok==='john'||e.ok==='mary'))out+='<span class="chip">Affirmed by '+WHO[e.ok]+'</span>';
+  if(e.who!=='both'&&!e.ask&&!e.dispute&&(e.ok==='john'||e.ok==='mary'))out+='<span class="chip">Affirmed by '+WHO[e.ok]+'</span>';
   if(e.who!=='both'&&e.dispute)out+='<span class="chip red">Disputed by '+WHO[e.who==='john'?'mary':'john']+'</span>';
   if(e.who==='both'&&e.dispute&&(e.by==='john'||e.by==='mary'))out+='<span class="chip red">Disputed by '+WHO[e.by==='john'?'mary':'john']+'</span>';
+  if(awaitingOk(e))out+='<span class="chip amber">Waiting for '+WHO[e.by==='john'?'mary':'john']+'’s OK</span>';
+  if(e.who==='both'&&!e.dispute&&(e.ok==='john'||e.ok==='mary')&&e.ok!==e.by)out+='<span class="chip">OK’d by '+WHO[e.ok]+'</span>';
+  if(e.edited&&(e.edited.by==='john'||e.edited.by==='mary'))out+='<span class="edited">Edited by '+WHO[e.edited.by]+(e.edited.at?', '+esc(cmtWhen(e.edited.at)):'')+'</span>';
   if(e.kind==='date'&&e.time)out+='<span class="tm">'+esc(timeText(e))+'</span>';
   if(showCl()&&CL.by[e.id])CL.by[e.id].forEach(function(c){
     out+=c.lvl==='clash'?'<span class="chip clash">Clash with '+esc(otherName(c.o))+': '+esc(c.o.title)+'</span>'
@@ -207,7 +240,41 @@ function flagSw(e){
   if(!me||e.done)return '';
   if(e.who==='both'&&(!e.by||e.by===me))return '';
   var f=(e.who===me)?'ask':'dispute', id=esc(e.id);
-  return '<label class="sw" for="s-'+id+'"><input type="checkbox" role="switch" id="s-'+id+'" data-flag="'+f+'" data-fid="'+id+'"'+(e[f]?' checked':'')+'><span>'+(f==='ask'?'Second opinion':'Dispute')+'</span></label>'+(f==='dispute'&&e.ask?'<button type="button" class="mini" data-affirm="'+id+'">Affirm</button>':'');
+  if(f==='dispute'){
+    // The other person's answer: Affirm (or, on a mutual entry, OK by me) or Dispute, never both.
+    // Tap the lit one again to clear it. Affirm only appears in answer to a second-opinion request.
+    var mut=e.who==='both', aff=!e.dispute&&e.ok===me;
+    return '<div class="verdict" role="group" aria-label="Your view on this entry">'+
+      (mut||e.ask||aff?'<button type="button" class="vb ok" data-verdict="ok" data-vid="'+id+'" aria-pressed="'+(aff?'true':'false')+'">'+(mut?'OK by me':'Affirm')+'</button>':'')+
+      '<button type="button" class="vb no" data-verdict="dispute" data-vid="'+id+'" aria-pressed="'+(e.dispute?'true':'false')+'">Dispute</button></div>';
+  }
+  return '<label class="sw" for="s-'+id+'"><input type="checkbox" role="switch" id="s-'+id+'" data-flag="'+f+'" data-fid="'+id+'"'+(e[f]?' checked':'')+'><span>'+(f==='ask'?'Second opinion':'Dispute')+'</span></label>';
+}
+// Comments: shown on any entry that has them, and offered on entries with a second opinion, an affirm or a dispute.
+function cmtWho(w){return w==='john'||w==='mary'?WHO[w]:'Someone';}
+function cmtWhen(at){var d=new Date(+at);return isNaN(d)?'':shortDate(iso(d))+', '+p2(d.getHours())+':'+p2(d.getMinutes());}
+function comments(e){
+  var list=cmtList(e);
+  var offer=me&&(list.length||e.ask||e.dispute||e.ok||(e.who==='both'&&e.by));
+  if(!offer)return '';
+  var id=esc(e.id), out='<div class="cmts">';
+  list.forEach(function(c){
+    if(c.del){
+      out+='<p class="cmt gone"><span>'+cmtWho(c.by)+' deleted a comment</span><small>'+esc(cmtWhen(c.del))+'</small></p>';
+      return;
+    }
+    var fresh=c.by!==me&&Date.now()-(+c.at||0)<864e5;
+    out+='<p class="cmt '+(c.by==='mary'?'mary':c.by==='john'?'john':'')+'"><b>'+cmtWho(c.by)+'</b>'+(fresh?' <span class="cnew">new</span>':'')+'<small>'+esc(cmtWhen(c.at))+'</small>'+
+      (c.by===me?'<button type="button" class="cx" data-cdel="'+id+'" data-ci="'+esc(c.cid)+'" aria-label="Delete your comment">×</button>':'')+
+      '<span>'+esc(c.text)+'</span></p>';
+  });
+  if(openCmt===e.id){
+    out+='<form class="cform" data-cform="'+id+'"><label class="vh" for="cm-'+id+'">Your comment</label><textarea id="cm-'+id+'" maxlength="300" rows="2" placeholder="Reply to the second opinion or dispute…">'+esc(cmtDraft)+'</textarea>'+
+      '<div class="cacts"><button type="submit" class="mini">Post</button><button type="button" class="mini ghost" data-ccancel="1">Cancel</button></div></form>';
+  }else{
+    out+='<button type="button" class="mini ghost" data-copen="'+id+'">'+(list.length?'Reply':'Add a comment')+'</button>';
+  }
+  return out+'</div>';
 }
 function mutSw(e){
   if(e.done||(e.who==='both'&&!e.was))return '';
@@ -231,7 +298,7 @@ function row(e){
   return '<li class="row'+(isD?' dated':'')+(e.done?' done':'')+(tk?'':' theirs')+mark+'" data-id="'+esc(e.id)+'">'+
     '<label class="tick" for="c-'+esc(e.id)+'"><input type="checkbox" id="c-'+esc(e.id)+'" data-tick="'+esc(e.id)+'"'+(e.done?' checked':'')+(tk?'':' disabled')+' aria-label="Done: '+esc(e.title)+(tk?'':' ('+WHO[e.who]+'’s entry)')+'"></label>'+
     (isD?whenCell(e):'')+
-    '<div class="what"><span class="title">'+esc(e.title)+(isLate(e)?' <span class="wave" role="img" aria-label="Overdue">👋</span>':'')+(isNew(e)?' <span class="new">NEW</span>':'')+'</span><span class="meta">'+chips(e)+'</span>'+flagSw(e)+mutSw(e)+resolveBtns(e)+'</div>'+
+    '<div class="what"><span class="title">'+esc(e.title)+(isLate(e)?' <span class="wave" role="img" aria-label="Overdue">👋</span>':'')+(isNew(e)?' <span class="new">NEW</span>':'')+'</span><span class="meta">'+chips(e)+'</span>'+flagSw(e)+mutSw(e)+resolveBtns(e)+comments(e)+'</div>'+
     (ok?'<div class="acts"><button type="button" class="edit" data-edit="'+esc(e.id)+'" aria-label="Edit '+esc(e.title)+'">Edit</button><button type="button" class="edit del" data-del="'+esc(e.id)+'" aria-label="Delete '+esc(e.title)+'">Delete</button></div>':'<span></span>')+'</li>';
 }
 function section(title,items,inner){
@@ -324,16 +391,13 @@ function renderMonths(){
     if(s>en){var sw=s;s=en;en=sw;}
     while(s<=en&&g++<400){if(map[s]&&(p.lvl==='clash'||!map[s].cl))map[s].cl=p.lvl;s=addDays(s,1);}
   });
-  var t=parse(today), first=new Date(t.getFullYear(),t.getMonth(),1);
-  var lastIdx=first.getFullYear()*12+first.getMonth()+1;
-  dated().forEach(function(e){var d=parse(lastDay(e));lastIdx=Math.max(lastIdx,d.getFullYear()*12+d.getMonth());});
-  var firstIdx=first.getFullYear()*12+first.getMonth();
-  lastIdx=Math.min(lastIdx,firstIdx+11);
+  // Every month of this year and next year, whether or not they have entries.
+  var t=parse(today), firstIdx=t.getFullYear()*12, lastIdx=firstIdx+23, nowIdx=firstIdx+t.getMonth();
   var html='';
   for(var idx=firstIdx;idx<=lastIdx;idx++){
     var y=Math.floor(idx/12), mo=idx%12, days=new Date(y,mo+1,0).getDate();
     var lead=(new Date(y,mo,1).getDay()+6)%7;
-    html+='<section class="month"><h3>'+MON[mo]+'<span>'+y+'</span></h3><div class="grid">';
+    html+='<section class="month'+(idx===nowIdx?' now':'')+'"><h3>'+MON[mo]+'<span>'+y+'</span></h3><div class="grid">';
     ['M','T','W','T','F','S','S'].forEach(function(h){html+='<span class="hd">'+h+'</span>';});
     for(var b=0;b<lead;b++)html+='<span></span>';
     for(var dd=1;dd<=days;dd++){
@@ -342,7 +406,7 @@ function renderMonths(){
       if(k===today)cls+=' today';
       if(m&&m.span)cls+=' span'+(m.rs?' rs':'')+(m.re?' re':'')+(m.sw==='mary'?' m':m.sw==='john'?'':' x');
       if(m&&m.cl==='clash')cls+=' hard';
-      var lab=dd+' '+MON[mo]+(m?', '+m.n+(m.n===1?' entry':' entries')+(m.cl==='clash'?', clash':''):', add an entry');
+      var lab=dd+' '+MON[mo]+(m?', '+m.n+(m.n===1?' entry':' entries')+(m.cl==='clash'?', clash':''):'')+', add an entry';
       var dots='';
       if(m)['john','mary','both'].forEach(function(w){if(m.dots[w])dots+='<i class="'+w+(m.dots[w].undone?'':' done')+'"></i>';});
       html+='<button type="button" class="'+cls+'" data-day="'+k+'" aria-label="'+lab+'">'+dd+
@@ -350,7 +414,14 @@ function renderMonths(){
     }
     html+='</div></section>';
   }
-  $('months').innerHTML=html;
+  var box=$('months'), keep=box.scrollLeft;
+  box.innerHTML=html;
+  if(monthsPlaced)box.scrollLeft=keep;
+  else{monthsPlaced=true;jumpToNow();}
+}
+function jumpToNow(){
+  var box=$('months'), cur=box&&box.querySelector('.month.now');
+  if(cur)box.scrollLeft+=cur.getBoundingClientRect().left-box.getBoundingClientRect().left;
 }
 function spill(e){
   if(e.kind!=='date'||isRange(e)||!e.time||!e.timeEnd||e.timeEnd>e.time)return null;
@@ -426,7 +497,9 @@ function renderLists(){
 }
 function renderAll(){
   if(!booted)return;
+  var ae=document.activeElement, refocus=ae&&ae.id&&ae.id.indexOf('cm-')===0?ae.id:null, caret=refocus?ae.selectionStart:0;
   today=iso(new Date());CL=computeClashes();renderMast();renderMonths();renderLists();
+  if(refocus){var ta=$(refocus);if(ta){ta.focus({preventScroll:true});try{ta.setSelectionRange(caret,caret);}catch(x){}}}
 }
 
 /* ---------- form ---------- */
@@ -439,8 +512,15 @@ function openForm(entry,presetDate){
   editingId=entry?entry.id:null; formOpen=true;
   var k=entry?(entry.kind==='date'&&entry.end&&entry.end!==entry.start?'range':entry.kind):'date';
   function opt(v,l){return '<option value="'+v+'"'+(k===v?' selected':'')+'>'+l+'</option>';}
+  var onDay='';
+  if(!entry&&presetDate){
+    var hit=allDated().filter(function(x){return x.start<=presetDate&&lastDay(x)>=presetDate;});
+    if(hit.length)onDay='<div class="onday"><span class="hint">Already on '+esc(shortDate(presetDate))+':</span>'+hit.map(function(x){
+      return '<button type="button" class="mini ghost" data-go="'+esc(x.id)+'">'+WHO[x.who]+': '+esc(x.title)+(x.time?' ('+esc(x.time)+')':'')+'</button>';
+    }).join('')+'</div>';
+  }
   $('formwrap').innerHTML='<form class="entry" id="entry-form" novalidate>'+
-    '<h2>'+(entry?'Edit entry':'Add an entry')+'</h2>'+
+    '<h2>'+(entry?'Edit entry':'Add an entry'+(presetDate?' on '+esc(shortDate(presetDate)):''))+'</h2>'+onDay+
     '<div class="field"><label for="f-title">What</label><input id="f-title" type="text" maxlength="120" autocomplete="off" value="'+esc(entry?entry.title:'')+'"></div>'+
     '<div class="field"><label for="f-who">Whose</label><select id="f-who">'+
       ['john','mary','both'].filter(function(w){return w==='both'||w===me||(entry&&entry.who===w);}).map(function(w){var cur=entry?entry.who:(view==='mutual'?'both':me);return '<option value="'+w+'"'+(cur===w?' selected':'')+'>'+(w==='both'?'Mutual (both of us)':WHO[w])+'</option>';}).join('')+'</select></div>'+
@@ -484,11 +564,15 @@ function submitForm(){
   else if(k==='range'&&end<start)err='The last day is before the first day.';
   else if(te&&!tm)err='Add a start time, or clear the end time.';
   if(err){$('f-err').textContent=err;return;}
-  var e=editingId?byId(editingId):null;
+  var e=editingId?byId(editingId):null, isNewEntry=!e;
+  function content(x){return [x.title,x.kind,x.who,x.start,x.end,x.time,x.timeEnd,x.span,x.note].map(function(v){return v||'';}).join('|');}
+  var before=e?content(e):'';
   if(!e){e={id:newId(),done:false,at:Date.now()};state.entries.push(e);}
   e.title=title; e.kind=k==='range'?'date':k;
   var nw=WHO[who]?who:(me||'john');
-  if(e.who&&e.who!==nw){delete e.ask;delete e.dispute;delete e.ok;}
+  // Changing whose entry it is clears a second-opinion request and any affirm or OK,
+  // but a dispute stays until the person who raised it takes it back.
+  if(e.who&&e.who!==nw){delete e.ask;delete e.ok;}
   if(nw!=='both')delete e.was;
   e.who=nw;
   delete e.by;
@@ -498,6 +582,12 @@ function submitForm(){
   if(tm&&te&&te<=tm&&$('f-span').value==='prev')e.span='prev';
   if(e.kind==='date'){e.start=start;if(k==='range'&&end!==start)e.end=end;}
   if(note)e.note=note;
+  if(!isNewEntry&&content(e)!==before){
+    e.edited={by:me,at:Date.now()};
+    // An edit cancels an affirm or OK: the other person has to look again.
+    if(e.who!=='both'&&(e.ok||e.dispute))e.ask=true;
+    delete e.ok;
+  }
   var id=e.id;
   closeForm(); save(e);
   if(!vis(e)){view='all';lsSet(VIEW,'all');}
@@ -518,14 +608,16 @@ document.addEventListener('change',function(ev){
   if(t.dataset&&t.dataset.mut){
     var mu=byId(t.dataset.mut); if(!mu)return;
     if(!me||(mu.who!==me&&!(mu.who==='both'&&mu.was===me))){renderAll();return;}
-    if(t.checked&&mu.who!=='both'){mu.was=mu.who;mu.who='both';delete mu.ask;delete mu.dispute;delete mu.ok;if(me)mu.by=me;else delete mu.by;}
-    else if(!t.checked&&mu.who==='both'&&mu.was){mu.who=mu.was;delete mu.was;delete mu.by;}
+    // A dispute survives switching to mutual and back; only the person who raised it can clear it.
+    if(t.checked&&mu.who!=='both'){mu.was=mu.who;mu.who='both';delete mu.ask;delete mu.ok;if(me)mu.by=me;else delete mu.by;}
+    else if(!t.checked&&mu.who==='both'&&mu.was){mu.who=mu.was;delete mu.was;delete mu.by;delete mu.ok;}
     save(mu); renderAll();
     var ma=$('m-'+mu.id); if(ma)ma.focus({preventScroll:true});
   }else if(t.dataset&&t.dataset.flag){
     var fe=byId(t.dataset.fid); if(!fe)return;
     if(t.checked)fe[t.dataset.flag]=true;else delete fe[t.dataset.flag];
     if(t.dataset.flag==='ask')delete fe.ok;
+    if(t.dataset.flag==='dispute'&&t.checked){delete fe.ok;delete fe.ask;}
     save(fe); renderAll();
     var sa=$('s-'+fe.id); if(sa)sa.focus({preventScroll:true});
   }else if(t.dataset&&t.dataset.tick){
@@ -535,7 +627,18 @@ document.addEventListener('change',function(ev){
     var again=$('c-'+e.id); if(again)again.focus({preventScroll:true});
   }else if(t.id==='f-kind'||t.id==='f-who'||t.id==='f-time'||t.id==='f-time-end')syncKind();
 });
-document.addEventListener('submit',function(ev){ev.preventDefault();if(ev.target.id==='entry-form')submitForm();});
+document.addEventListener('input',function(ev){if(ev.target.id&&ev.target.id.indexOf('cm-')===0)cmtDraft=ev.target.value;});
+document.addEventListener('submit',function(ev){
+  ev.preventDefault();
+  if(ev.target.id==='entry-form')submitForm();
+  else if(ev.target.dataset.cform){
+    var cid=ev.target.dataset.cform, txt=cmtDraft.trim();
+    if(!txt||!me||!byId(cid))return;
+    openCmt=null; cmtDraft='';
+    addComment(cid,txt.slice(0,300));
+    renderAll();
+  }
+});
 document.addEventListener('click',function(ev){
   var t=ev.target.closest('button'); if(!t)return;
   if(t.id==='signout-btn'){closeForm();signOut(auth);}
@@ -574,19 +677,32 @@ document.addEventListener('click',function(ev){
       setTimeout(function(){if(t.isConnected&&t.dataset.armed){delete t.dataset.armed;t.textContent='Delete';}},4000);
     }
   }
-  else if(t.dataset.affirm){
-    var ae=byId(t.dataset.affirm);
-    if(ae&&me&&ae.who!==me){delete ae.ask;ae.ok=me;save(ae);renderAll();}
+  else if(t.dataset.verdict){
+    var ve=byId(t.dataset.vid);
+    if(!ve||!me||ve.who===me)return;
+    if(ve.who==='both'&&(!ve.by||ve.by===me))return;
+    if(t.dataset.verdict==='ok'){
+      if(!ve.dispute&&ve.ok===me)delete ve.ok;      // tap again: take the affirm back
+      else{ve.ok=me;delete ve.dispute;delete ve.ask;}
+    }else{
+      if(ve.dispute)delete ve.dispute;               // tap again: take the dispute back
+      else{ve.dispute=true;delete ve.ok;delete ve.ask;}
+    }
+    save(ve); renderAll();
   }
+  else if(t.dataset.copen){openCmt=t.dataset.copen;cmtDraft='';renderAll();var ta=$('cm-'+openCmt);if(ta)ta.focus();}
+  else if(t.dataset.ccancel){openCmt=null;cmtDraft='';renderAll();}
+  else if(t.dataset.cdel){
+    var ce=byId(t.dataset.cdel), c=ce?cmtList(ce).filter(function(x){return x.cid===t.dataset.ci;})[0]:null;
+    if(!c||c.by!==me||c.del)return;
+    if(t.dataset.armed)removeComment(ce.id,c);
+    else{t.dataset.armed='1';t.textContent='Delete?';t.classList.add('armed');}
+  }
+  else if(t.id==='now-btn'){jumpToNow();}
   else if(t.dataset.view){view=t.dataset.view;lsSet(VIEW,view);renderAll();}
   else if(t.dataset.go){reveal(t.dataset.go);}
   else if(t.dataset.edit){var e=byId(t.dataset.edit);if(e&&canEdit(e))openForm(e,null);}
-  else if(t.dataset.day){
-    var k=t.dataset.day, hit=dated().filter(function(e){return e.start<=k&&lastDay(e)>=k;});
-    var shown=false;
-    for(var i=0;i<hit.length&&!shown;i++)shown=reveal(hit[i].id);
-    if(!shown)openForm(null,k);
-  }
+  else if(t.dataset.day){openForm(null,t.dataset.day);}
 });
 
 /* ---------- sign in ---------- */
@@ -614,7 +730,7 @@ function boot(){
   if(booted)return;
   booted=true;
   $('app').innerHTML='<header class="mast" id="mast"></header><div class="months" id="months" aria-label="Month view"></div>'+
-    '<p class="hint">Tap a day to jump to its entries, or to add one on that date.</p><div id="formwrap"></div><div id="lists" style="display:flex;flex-direction:column;gap:32px"></div>'+
+    '<p class="hint">Tap any day to add an entry on that date. Scroll sideways for the rest of this year and next. <button type="button" class="linkbtn" id="now-btn">Back to this month</button></p><div id="formwrap"></div><div id="lists" style="display:flex;flex-direction:column;gap:32px"></div>'+
     '<p class="foot"><label for="import-file2">Import entries<input type="file" id="import-file2" accept=".json,application/json" hidden></label></p>';
   setInterval(renderAll,600000);
 }
