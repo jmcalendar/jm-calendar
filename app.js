@@ -251,6 +251,13 @@ function flagSw(e){
   }
   return '<label class="sw" for="s-'+id+'"><input type="checkbox" role="switch" id="s-'+id+'" data-flag="'+f+'" data-fid="'+id+'"'+(e[f]?' checked':'')+'><span>'+(f==='ask'?'Second opinion':'Dispute')+'</span></label>';
 }
+function cmtHint(e){
+  var other=WHO[me==='john'?'mary':'john'];
+  if(e.who===me&&e.ask)return 'What would you like '+other+' to look at? (optional)';
+  if(e.who!==me&&e.dispute)return 'Why are you disputing this? (optional)';
+  if(e.who==='both'&&e.by===me)return 'Anything '+other+' should know? (optional)';
+  return 'Write a comment…';
+}
 // Comments: shown on any entry that has them, and offered on entries with a second opinion, an affirm or a dispute.
 function cmtWho(w){return w==='john'||w==='mary'?WHO[w]:'Someone';}
 function cmtWhen(at){var d=new Date(+at);return isNaN(d)?'':shortDate(iso(d))+', '+p2(d.getHours())+':'+p2(d.getMinutes());}
@@ -270,7 +277,7 @@ function comments(e){
       '<span>'+esc(c.text)+'</span></p>';
   });
   if(openCmt===e.id){
-    out+='<form class="cform" data-cform="'+id+'"><label class="vh" for="cm-'+id+'">Your comment</label><textarea id="cm-'+id+'" maxlength="300" rows="2" placeholder="Reply to the second opinion or dispute…">'+esc(cmtDraft)+'</textarea>'+
+    out+='<form class="cform" data-cform="'+id+'"><label class="vh" for="cm-'+id+'">Your comment</label><textarea id="cm-'+id+'" maxlength="300" rows="2" placeholder="'+esc(cmtHint(e))+'">'+esc(cmtDraft)+'</textarea>'+
       '<div class="cacts"><button type="submit" class="mini">Post</button><button type="button" class="mini ghost" data-ccancel="1">Cancel</button></div></form>';
   }else{
     out+='<button type="button" class="mini ghost" data-copen="'+id+'">'+(list.length?'Reply':'Add a comment')+'</button>';
@@ -279,6 +286,8 @@ function comments(e){
 }
 function mutSw(e){
   if(e.done||(e.who==='both'&&!e.was))return '';
+  // A disputed entry can't be turned into a mutual plan until the dispute is cleared.
+  if(e.who!=='both'&&e.dispute)return '';
   if(!me||(e.who!==me&&!(e.who==='both'&&e.was===me)))return '';
   var id=esc(e.id), on=e.who==='both';
   return '<label class="sw" for="m-'+id+'"><input type="checkbox" role="switch" id="m-'+id+'" data-mut="'+id+'"'+(on?' checked':'')+'><span>'+(on?'Mutually arranged':'Make mutually arranged')+'</span></label>';
@@ -546,7 +555,7 @@ function openForm(entry,presetDate){
     '<h2>'+(entry?'Edit entry':'Add an entry'+(presetDate?' on '+esc(shortDate(presetDate)):''))+'</h2>'+onDay+
     '<div class="field"><label for="f-title">What</label><input id="f-title" type="text" maxlength="120" autocomplete="off" value="'+esc(entry?entry.title:'')+'"></div>'+
     '<div class="field"><label for="f-who">Whose</label><select id="f-who">'+
-      ['john','mary','both'].filter(function(w){return w==='both'||w===me||(entry&&entry.who===w);}).map(function(w){var cur=entry?entry.who:(view==='mutual'?'both':me);return '<option value="'+w+'"'+(cur===w?' selected':'')+'>'+(w==='both'?'Mutual (both of us)':WHO[w])+'</option>';}).join('')+'</select></div>'+
+      ['john','mary','both'].filter(function(w){if(w==='both')return !(entry&&entry.dispute&&entry.who!=='both');return w===me||(entry&&entry.who===w);}).map(function(w){var cur=entry?entry.who:(view==='mutual'?'both':me);return '<option value="'+w+'"'+(cur===w?' selected':'')+'>'+(w==='both'?'Mutual (both of us)':WHO[w])+'</option>';}).join('')+'</select></div>'+
     '<div class="field" id="f-by-w"><label for="f-by">Entered by</label><select id="f-by">'+
       ['john','mary'].filter(function(w){var keep=entry&&entry.by?entry.by:me;return !keep||w===keep;}).map(function(w){var cur=entry&&entry.by?entry.by:(me||(view==='mary'?'mary':'john'));return '<option value="'+w+'"'+(cur===w?' selected':'')+'>'+WHO[w]+'</option>';}).join('')+'</select></div>'+
     '<div class="field"><label for="f-kind">When</label><select id="f-kind">'+
@@ -632,6 +641,7 @@ document.addEventListener('change',function(ev){
     var mu=byId(t.dataset.mut); if(!mu)return;
     if(!me||(mu.who!==me&&!(mu.who==='both'&&mu.was===me))){renderAll();return;}
     // A dispute survives switching to mutual and back; only the person who raised it can clear it.
+    if(t.checked&&mu.who!=='both'&&mu.dispute){renderAll();return;}
     if(t.checked&&mu.who!=='both'){mu.was=mu.who;mu.who='both';delete mu.ask;delete mu.ok;if(me)mu.by=me;else delete mu.by;}
     else if(!t.checked&&mu.who==='both'&&mu.was){mu.who=mu.was;delete mu.was;delete mu.by;delete mu.ok;}
     save(mu); renderAll();
@@ -639,10 +649,11 @@ document.addEventListener('change',function(ev){
   }else if(t.dataset&&t.dataset.flag){
     var fe=byId(t.dataset.fid); if(!fe)return;
     if(t.checked)fe[t.dataset.flag]=true;else delete fe[t.dataset.flag];
-    if(t.dataset.flag==='ask')delete fe.ok;
+    if(t.dataset.flag==='ask'){delete fe.ok;if(t.checked){openCmt=fe.id;cmtDraft='';}else if(openCmt===fe.id)openCmt=null;}
     if(t.dataset.flag==='dispute'&&t.checked){delete fe.ok;delete fe.ask;}
     save(fe); renderAll();
-    var sa=$('s-'+fe.id); if(sa)sa.focus({preventScroll:true});
+    var ct=openCmt===fe.id&&$('cm-'+fe.id), sa=$('s-'+fe.id);
+    if(ct)ct.focus({preventScroll:true});else if(sa)sa.focus({preventScroll:true});
   }else if(t.dataset&&t.dataset.tick){
     var e=byId(t.dataset.tick); if(!e)return;
     if(!canTick(e)){t.checked=!!e.done;return;}
@@ -710,9 +721,10 @@ document.addEventListener('click',function(ev){
       else{ve.ok=me;delete ve.dispute;delete ve.ask;}
     }else{
       if(ve.dispute)delete ve.dispute;               // tap again: take the dispute back
-      else{ve.dispute=true;delete ve.ok;delete ve.ask;}
+      else{ve.dispute=true;delete ve.ok;delete ve.ask;openCmt=ve.id;cmtDraft='';}
     }
     save(ve); renderAll();
+    if(openCmt===ve.id){var vt=$('cm-'+ve.id);if(vt)vt.focus({preventScroll:true});}
   }
   else if(t.dataset.copen){openCmt=t.dataset.copen;cmtDraft='';renderAll();var ta=$('cm-'+openCmt);if(ta)ta.focus();}
   else if(t.dataset.ccancel){openCmt=null;cmtDraft='';renderAll();}
