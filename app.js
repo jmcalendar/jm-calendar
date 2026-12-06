@@ -452,7 +452,7 @@ function renderMast(){
       }).join('')+'</div>';
     }).join('')+'</div>'+
     '<div class="controls"><button type="button" class="btn primary" id="add-btn">Add entry</button>'+
-    '<button type="button" class="btn" id="today-btn">Top of list</button>'+
+    '<button type="button" class="btn" id="today-btn">Top of list ↓</button>'+
     '<button type="button" class="btn" id="hide-btn" aria-pressed="'+(hideDone?'true':'false')+'">'+(hideDone?'Show completed':'Hide completed')+'</button>'+
     '<span class="status" id="status" role="status">'+esc(statusText)+'</span></div>'+pushLine();
 }
