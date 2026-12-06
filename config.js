@@ -12,3 +12,4 @@ export const firebaseConfig = {
 
 export const JOHN_UID = 'wdFQVO7aw8SzzSFVg3rU34KMu1g2';
 export const MARY_UID = '5RulBHajZbfcEEtvGCsh9plgPa33';
+export const VAPID_KEY = 'BARIZttRbfiadIqpZB47Rt2Nw1Qc45jG1lvpPRtn1jK-F3v8DoY0YTdaLcZ7d_FBMborO7xdi789jfdqq1rrE0I';
