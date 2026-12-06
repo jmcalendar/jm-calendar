@@ -232,3 +232,5 @@ form.entry h2{margin:0;font-family:var(--display);font-weight:500;font-size:24px
 .sec.overdue.shut{padding-bottom:12px}
 .sec.overdue.shut > h2{border-bottom:0;padding-bottom:0}
 .seg button.late:not([aria-pressed="true"]){color:var(--alert)}
+.mhead .mdate{font-weight:400;color:var(--muted);letter-spacing:.04em}
+.next .gonext{min-height:30px;padding:0 12px;margin-left:6px;vertical-align:middle}

@@ -29,7 +29,7 @@ function newId(){return 'e'+Date.now().toString(36)+Math.random().toString(36).s
 
 /* ---------- state ---------- */
 var state={entries:[]}, loaded=false, booted=false, unsub=null;
-var view=lsGet(VIEW); if(['john','mary','mutual','clash','flag','new','overdue'].indexOf(view)<0)view='all';
+var view=lsGet(VIEW); if(['john','mary','mutual','clash','flag','new','overdue','week'].indexOf(view)<0)view='all';
 var CL={pairs:[],by:{}};
 var me=null;
 var hideDone=lsGet(HIDE)==='1', odHidden=lsGet(ODHIDE)==='1';
@@ -149,8 +149,11 @@ function vis(e){
   if(view==='flag')return isFlagged(e);
   if(view==='new')return isNew(e);
   if(view==='overdue')return isLate(e);
+  if(view==='week')return inWeek(e);
   return e.who===view||e.who==='both';
 }
+// Next 7 days: anything dated today to six days ahead, including ranges that overlap it.
+function inWeek(e){return e.kind==='date'&&!!e.start&&e.start<=addDays(today,6)&&lastDay(e)>=today;}
 function isRange(e){return !!(e.end&&e.end!==e.start);}
 function mins(t){var p=t.split(':');return +p[0]*60+ +p[1];}
 function allDated(){
@@ -204,7 +207,7 @@ function chips(e){
     else if(e.start<=today)out+='<span class="chip">Today</span>';
     else if(e.start===addDays(today,1))out+='<span class="chip">Tomorrow</span>';
   }
-  if(showCl()||view==='flag'||view==='new'||(e.who==='both'&&view!=='mutual'))out+=whoTag(e.who);
+  if(showCl()||view==='flag'||view==='new'||view==='overdue'||view==='week'||(e.who==='both'&&view!=='mutual'))out+=whoTag(e.who);
   if(e.who==='both'&&(e.by==='john'||e.by==='mary'))out+='<span>'+(e.was?'Made mutual by ':'Entered by ')+WHO[e.by]+'</span>';
   if(e.who!=='both'&&e.ask)out+='<span class="chip amber">Second opinion wanted</span>';
   if(e.who!=='both'&&!e.ask&&!e.dispute&&(e.ok==='john'||e.ok==='mary'))out+='<span class="chip">Affirmed by '+WHO[e.ok]+'</span>';
@@ -347,6 +350,7 @@ function tabNew(v){
     if(v==='flag')return isFlagged(e);
     if(v==='new')return true;
     if(v==='overdue')return isLate(e);
+    if(v==='week')return inWeek(e);
     return e.who===v||e.who==='both';
   });
 }
@@ -358,6 +362,7 @@ function tabCount(v){
     if(v==='flag')return isFlagged(e);
     if(v==='new')return isNew(e);
     if(v==='overdue')return isLate(e);
+    if(v==='week')return inWeek(e);
     return e.who===v||e.who==='both';
   }).length;
 }
@@ -371,18 +376,19 @@ function renderMast(){
   var nx='';
   if(up){
     var w=up.start<=today?'today':up.start===addDays(today,1)?'tomorrow':shortDate(up.start);
-    nx='<p class="next">Next up: <strong>'+esc(up.title)+'</strong>, '+esc(w)+'</p>';
+    nx='<p class="next">Next up: <strong>'+esc(up.title)+'</strong>, '+esc(w)+' <button type="button" class="mini ghost gonext" data-next="'+esc(up.id)+'">Go to it</button></p>';
   }
   var pct=all.length?Math.round(done/all.length*100):0;
-  $('mast').innerHTML='<p class="eyebrow"><span>'+(view==='all'?'John &amp; Mary, combined':view==='mutual'?'Mutually arranged only':view==='clash'?'Potential clashes only':view==='flag'?'Flagged entries only':view==='new'?'New entries only, last 24 hours':view==='overdue'?'Overdue entries only':'')+'</span><b>'+d.getFullYear()+'</b></p>'+
+  $('mast').innerHTML='<p class="eyebrow"><span>'+(view==='all'?'John &amp; Mary, combined':view==='mutual'?'Mutually arranged only':view==='clash'?'Potential clashes only':view==='flag'?'Flagged entries only':view==='new'?'New entries only, last 24 hours':view==='overdue'?'Overdue entries only':view==='week'?'Next 7 days, both of you':'')+'</span><b>'+d.getFullYear()+'</b></p>'+
     '<h1>'+WDL[d.getDay()]+' <em>'+d.getDate()+'</em> '+MON[d.getMonth()]+'</h1>'+idBar()+nx+
     '<div class="progress"><span><strong>'+done+'</strong> of '+all.length+' done</span><span class="bar"><i style="width:'+pct+'%"></i></span></div>'+
-    '<div class="segs">'+[[['john','John’s Calendar','john'],['mary','Mary’s Calendar','mary'],['all','Combined Calendar','']],[['mutual','Mutually Arranged','both'],['clash','Potential Clashes','']],[['flag','Flagged',''],['new','New',''],['overdue','Overdue','']]].map(function(g,gi){
+    '<div class="segs">'+[[['john','John’s Calendar','john'],['mary','Mary’s Calendar','mary'],['all','Combined Calendar','']],[['mutual','Mutually Arranged','both'],['clash','Potential Clashes',''],['week','Next 7 days','']],[['flag','Flagged',''],['new','New',''],['overdue','Overdue','']]].map(function(g,gi){
       return '<div class="seg" role="group" aria-label="'+(gi?'Show only mutual plans or only clashes':'Whose calendar to show')+'">'+g.map(function(v){
         return '<button type="button" data-view="'+v[0]+'"'+(v[0]==='overdue'&&tabCount('overdue')?' class="late"':'')+' aria-pressed="'+(view===v[0]?'true':'false')+'">'+(v[2]?'<i class="pip '+v[2]+'"></i>':'')+v[1]+'<span class="n">'+tabCount(v[0])+'</span>'+(tabNew(v[0])?'<span class="new">NEW</span>':'')+'</button>';
       }).join('')+'</div>';
     }).join('')+'</div>'+
     '<div class="controls"><button type="button" class="btn primary" id="add-btn">Add entry</button>'+
+    '<button type="button" class="btn" id="today-btn">Today</button>'+
     '<button type="button" class="btn" id="hide-btn" aria-pressed="'+(hideDone?'true':'false')+'">'+(hideDone?'Show completed':'Hide completed')+'</button>'+
     '<span class="status" id="status" role="status">'+esc(statusText)+'</span></div>';
 }
@@ -459,7 +465,7 @@ function isOld(e){
   return +e.doneAt>0&&Date.now()-e.doneAt>30*864e5;
 }
 function renderLists(){
-  var ds=dated(), split=view!=='clash'&&view!=='flag'&&view!=='new'&&view!=='overdue';
+  var ds=dated(), split=view!=='clash'&&view!=='flag'&&view!=='new'&&view!=='overdue'&&view!=='week';
   var oldN=0;
   function tidy(list){if(!split||showOld)return list;var keep=list.filter(function(e){return !isOld(e);});oldN+=list.length-keep.length;return keep;}
   ds=tidy(ds);
@@ -497,6 +503,18 @@ function renderLists(){
   if(view==='clash'){
     $('lists').innerHTML=CL.pairs.length?cl+section('Entries involved',ds,inner)
       :'<p class="empty">No potential clashes at the moment. This view checks every dated entry of John’s against Mary’s and against the mutual plans.</p>';
+    return;
+  }
+  if(view==='week'){
+    // Grouped day by day: Today, Tomorrow, then the weekday. A multi-day entry shows on its first day in the window.
+    var wk7=hideDone?ds.filter(function(e){return !e.done;}):ds, byDay={}, h='';
+    wk7.forEach(function(e){var k=e.start<today?today:e.start;(byDay[k]=byDay[k]||[]).push(e);});
+    for(var i=0;i<7;i++){
+      var k=addDays(today,i), list=byDay[k]; if(!list)continue;
+      var dk=parse(k), lab=i===0?'Today':i===1?'Tomorrow':WDL[dk.getDay()];
+      h+='<h3 class="mhead">'+lab+' <span class="mdate">'+dk.getDate()+' '+MON[dk.getMonth()].slice(0,3)+'</span></h3><ul class="rows">'+list.map(row).join('')+'</ul>';
+    }
+    $('lists').innerHTML=ds.length?section('Next 7 days',ds,h||'<p class="empty">All done.</p>'):'<p class="empty">Nothing on in the next 7 days.</p>';
     return;
   }
   if(view==='overdue'){
@@ -735,6 +753,16 @@ document.addEventListener('click',function(ev){
     else{t.dataset.armed='1';t.textContent='Delete?';t.classList.add('armed');}
   }
   else if(t.id==='now-btn'){jumpToNow();}
+  else if(t.dataset.next){
+    // Next up: jump to that entry in the list (opening the Overdue box if it's tucked away there).
+    if(!reveal(t.dataset.next)&&odHidden){odHidden=false;lsSet(ODHIDE,'0');renderAll();reveal(t.dataset.next);}
+  }
+  else if(t.id==='today-btn'){
+    // Back to today: month strip to this month, list to the first entry from today on.
+    jumpToNow();
+    var nx=dated().filter(function(e){return lastDay(e)>=today&&(!hideDone||!e.done);})[0];
+    if(!nx||!reveal(nx.id))window.scrollTo({top:0,behavior:'auto'});
+  }
   else if(t.id==='old-btn'){showOld=!showOld;renderAll();}
   else if(t.id==='od-btn'){odHidden=!odHidden;lsSet(ODHIDE,odHidden?'1':'0');renderAll();var ob=$('od-btn');if(ob)ob.focus({preventScroll:true});}
   else if(t.dataset.view){view=t.dataset.view;lsSet(VIEW,view);renderAll();}
