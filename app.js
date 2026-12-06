@@ -3,7 +3,8 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.12.2/fireba
 import { getAuth, signInWithEmailAndPassword, sendPasswordResetEmail, onAuthStateChanged, signOut } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js';
 import { initializeFirestore, getFirestore, persistentLocalCache, persistentMultipleTabManager, collection, doc, setDoc, deleteDoc, updateDoc, arrayRemove, deleteField, onSnapshot, writeBatch } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 
-import { firebaseConfig, JOHN_UID, MARY_UID } from './config.js';
+import * as CFG from './config.js';
+const { firebaseConfig, JOHN_UID, MARY_UID } = CFG;
 
 const fbApp = initializeApp(firebaseConfig);
 const auth = getAuth(fbApp);
@@ -75,6 +76,64 @@ function removeComment(id,c){
   setStatus('Saving…');
   updateDoc(doc(db,'entries',id),u).catch(failed);
 }
+/* ---------- notifications ---------- */
+// Every change worth knowing about drops a short message in the "outbox".
+// A script on GitHub (notify/send.js) collects them every 10 minutes and pushes them to the other phone.
+function other(){return me==='john'?'mary':'john';}
+function desc(e){return e.title+(e.kind==='date'&&e.start?', '+shortDate(e.start)+(e.time?' '+e.time:''):'');}
+function tell(to,title,body,id){
+  if(!me||!to||to===me)return;
+  setDoc(doc(db,'outbox',newId()),{from:me,to:to,title:title,body:body||'',e:id||'',at:Date.now()}).catch(function(){});
+}
+function ownerOf(e){return e.who==='both'?e.by:e.who;}
+
+var PUSH='jc-cal-push', PUSHTOK='jc-cal-push-token', pushBusy=false;
+var MSG_URL='https://www.gstatic.com/firebasejs/10.12.2/firebase-messaging.js';
+function pushSupported(){return 'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window;}
+function isIOS(){return /iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);}
+function standalone(){return (window.matchMedia&&matchMedia('(display-mode: standalone)').matches)||navigator.standalone===true;}
+function pushLine(){
+  if(!me)return '';
+  if(!pushSupported())return '<p class="pushline">'+(isIOS()&&!standalone()?'For notifications, open the calendar from its home-screen icon.':'Notifications aren’t available in this browser.')+'</p>';
+  if(Notification.permission==='denied')return '<p class="pushline">Notifications are blocked for this app in your phone’s settings.</p>';
+  if(lsGet(PUSH)==='on'&&Notification.permission==='granted')return '<p class="pushline on">🔔 Notifications on for this phone <button type="button" class="linkbtn" id="push-off">Turn off</button></p>';
+  return '<p class="pushline"><button type="button" class="mini" id="push-on"'+(pushBusy?' disabled':'')+'>🔔 Turn on notifications</button></p>';
+}
+function registerToken(quiet){
+  if(!CFG.VAPID_KEY){if(!quiet)setStatus('Notifications need the VAPID_KEY line in config.js');return Promise.resolve();}
+  return import(MSG_URL).then(function(m){
+    return m.isSupported().then(function(ok){
+      if(!ok)throw new Error('not supported here');
+      return navigator.serviceWorker.ready;
+    }).then(function(reg){
+      return m.getToken(m.getMessaging(fbApp),{vapidKey:CFG.VAPID_KEY,serviceWorkerRegistration:reg});
+    });
+  }).then(function(token){
+    if(!token)throw new Error('no token');
+    var old=lsGet(PUSHTOK);
+    if(old&&old!==token)deleteDoc(doc(db,'tokens',old)).catch(function(){});
+    lsSet(PUSHTOK,token); lsSet(PUSH,'on');
+    return setDoc(doc(db,'tokens',token),{who:me,at:Date.now(),ua:navigator.userAgent.slice(0,120)});
+  });
+}
+function pushOn(){
+  if(pushBusy)return; pushBusy=true; renderAll();
+  Notification.requestPermission().then(function(p){
+    if(p!=='granted')throw new Error(p==='denied'?'blocked':'not allowed');
+    return registerToken(false);
+  }).then(function(){setStatus('Notifications on for this phone');})
+  .catch(function(err){lsSet(PUSH,'off');setStatus('Notifications not turned on: '+((err&&err.message)||err));})
+  .finally(function(){pushBusy=false;renderAll();});
+}
+function pushOff(){
+  var tok=lsGet(PUSHTOK); lsSet(PUSH,'off'); lsSet(PUSHTOK,'');
+  var p=tok?deleteDoc(doc(db,'tokens',tok)).catch(function(){}):Promise.resolve();
+  import(MSG_URL).then(function(m){return m.deleteToken(m.getMessaging(fbApp));}).catch(function(){});
+  renderAll(); return p;
+}
+// Opened from a notification: jump to the entry it was about.
+var pendingReveal=new URLSearchParams(location.search).get('e');
+
 function cmtList(e){
   var out=[];
   if(Array.isArray(e.comments))e.comments.forEach(function(c,i){if(c)out.push({cid:'old'+(+c.at||i),by:c.by,at:c.at,text:c.text,legacy:true,raw:c});});
@@ -96,6 +155,11 @@ function listen(){
     state.entries=list; loaded=true;
     setStatus(snap.metadata.hasPendingWrites?'Saving…':snap.metadata.fromCache?'Offline: showing the last saved copy':'Saved');
     renderAll();
+    if(pendingReveal&&snap.size){
+      var pr=pendingReveal; pendingReveal=null;
+      if(!reveal(pr)){view='all';renderAll();reveal(pr);}
+      try{history.replaceState(null,'',location.pathname);}catch(x){}
+    }
   },function(err){
     loaded=true;
     setStatus(err.code==='permission-denied'?'Can’t load: this account isn’t allowed by the Firestore rules':'Can’t load: '+err.message);
@@ -390,7 +454,7 @@ function renderMast(){
     '<div class="controls"><button type="button" class="btn primary" id="add-btn">Add entry</button>'+
     '<button type="button" class="btn" id="today-btn">Today</button>'+
     '<button type="button" class="btn" id="hide-btn" aria-pressed="'+(hideDone?'true':'false')+'">'+(hideDone?'Show completed':'Hide completed')+'</button>'+
-    '<span class="status" id="status" role="status">'+esc(statusText)+'</span></div>';
+    '<span class="status" id="status" role="status">'+esc(statusText)+'</span></div>'+pushLine();
 }
 function renderMonths(){
   var map={};
@@ -583,6 +647,10 @@ function openForm(entry,presetDate){
     '<div class="pair" id="f-times"><div class="field"><label for="f-time">Start time (optional)</label><input id="f-time" type="time" value="'+esc(entry&&entry.time?entry.time:'')+'"></div>'+
       '<div class="field"><label for="f-time-end">End time (optional)</label><input id="f-time-end" type="time" value="'+esc(entry&&entry.timeEnd?entry.timeEnd:'')+'"></div></div>'+
     '<div class="field" id="f-span-w"><label for="f-span">Runs past midnight</label><select id="f-span"><option value="next"'+(entry&&entry.span==='prev'?'':' selected')+'>Starts on this date, ends next day</option><option value="prev"'+(entry&&entry.span==='prev'?' selected':'')+'>Ends on this date, starts day before</option></select></div>'+
+    '<div class="field" id="f-remind-w"><label for="f-remind">Remind me</label><select id="f-remind">'+
+      [['','Automatic (1 hour before if it has a time, otherwise 8am on the day)'],['none','No reminder'],['at','At the start time'],['15','15 minutes before'],['60','1 hour before'],['morning','8am on the day'],['daybefore','6pm the day before']].map(function(o){
+        return '<option value="'+o[0]+'"'+(((entry&&entry.remind)||'')===o[0]?' selected':'')+'>'+o[1]+'</option>';
+      }).join('')+'</select></div>'+
     '<div class="field"><label for="f-note">Note (optional)</label><input id="f-note" type="text" maxlength="80" autocomplete="off" value="'+esc(entry&&entry.note?entry.note:'')+'"></div>'+
     '<p class="err" id="f-err" role="alert"></p>'+
     '<div class="actions"><button type="submit" class="btn primary">'+(entry?'Save changes':'Add to calendar')+'</button>'+
@@ -600,6 +668,7 @@ function syncKind(){
   var st=$('f-time').value, et=$('f-time-end').value;
   $('f-span-w').hidden=!(k==='date'&&st&&et&&et<=st);
   $('f-by-w').hidden=$('f-who').value!=='both';
+  $('f-remind-w').hidden=!isD;
   $('f-dates').className='pair'+(k==='range'?'':' one');
   $('f-start-l').textContent=k==='range'?'From':'Date';
 }
@@ -616,7 +685,7 @@ function submitForm(){
   if(err){$('f-err').textContent=err;return;}
   var e=editingId?byId(editingId):null, isNewEntry=!e;
   function content(x){return [x.title,x.kind,x.who,x.start,x.end,x.time,x.timeEnd,x.span,x.note].map(function(v){return v||'';}).join('|');}
-  var before=e?content(e):'';
+  var before=e?content(e):'', prevWho=e?e.who:'', prevFlag=!!(e&&(e.ok||e.dispute||e.ask));
   if(!e){e={id:newId(),done:false,at:Date.now()};state.entries.push(e);}
   e.title=title; e.kind=k==='range'?'date':k;
   var nw=WHO[who]?who:(me||'john');
@@ -632,6 +701,11 @@ function submitForm(){
   if(tm&&te&&te<=tm&&$('f-span').value==='prev')e.span='prev';
   if(e.kind==='date'){e.start=start;if(k==='range'&&end!==start)e.end=end;}
   if(note)e.note=note;
+  var rm=$('f-remind').value; if(rm&&e.kind==='date')e.remind=rm;else delete e.remind;
+  var changedNow=!isNewEntry&&content(e)!==before, N=WHO[me]||'';
+  if(isNewEntry)tell(other(),e.who==='both'?N+' added a mutual plan':N+' added an entry',desc(e)+(e.who==='both'?' (needs your OK)':''),e.id);
+  else if(e.who==='both'&&prevWho!=='both')tell(other(),N+' made a plan mutual',desc(e)+' (needs your OK)',e.id);
+  else if(changedNow&&(e.who==='both'||prevFlag))tell(other(),N+' changed '+(e.who==='both'?'a mutual plan':'an entry'),desc(e),e.id);
   if(!isNewEntry&&content(e)!==before){
     e.edited={by:me,at:Date.now()};
     // An edit cancels an affirm or OK: the other person has to look again.
@@ -660,14 +734,14 @@ document.addEventListener('change',function(ev){
     if(!me||(mu.who!==me&&!(mu.who==='both'&&mu.was===me))){renderAll();return;}
     // A dispute survives switching to mutual and back; only the person who raised it can clear it.
     if(t.checked&&mu.who!=='both'&&mu.dispute){renderAll();return;}
-    if(t.checked&&mu.who!=='both'){mu.was=mu.who;mu.who='both';delete mu.ask;delete mu.ok;if(me)mu.by=me;else delete mu.by;}
-    else if(!t.checked&&mu.who==='both'&&mu.was){mu.who=mu.was;delete mu.was;delete mu.by;delete mu.ok;}
+    if(t.checked&&mu.who!=='both'){mu.was=mu.who;mu.who='both';delete mu.ask;delete mu.ok;if(me)mu.by=me;else delete mu.by;tell(other(),WHO[me]+' made a plan mutual',desc(mu)+' (needs your OK)',mu.id);}
+    else if(!t.checked&&mu.who==='both'&&mu.was){mu.who=mu.was;delete mu.was;delete mu.by;delete mu.ok;tell(other(),WHO[me]+' took a plan off mutual',desc(mu),mu.id);}
     save(mu); renderAll();
     var ma=$('m-'+mu.id); if(ma)ma.focus({preventScroll:true});
   }else if(t.dataset&&t.dataset.flag){
     var fe=byId(t.dataset.fid); if(!fe)return;
     if(t.checked)fe[t.dataset.flag]=true;else delete fe[t.dataset.flag];
-    if(t.dataset.flag==='ask'){delete fe.ok;if(t.checked){openCmt=fe.id;cmtDraft='';}else if(openCmt===fe.id)openCmt=null;}
+    if(t.dataset.flag==='ask'){delete fe.ok;if(t.checked){openCmt=fe.id;cmtDraft='';tell(other(),WHO[me]+' wants a second opinion',desc(fe),fe.id);}else if(openCmt===fe.id)openCmt=null;}
     if(t.dataset.flag==='dispute'&&t.checked){delete fe.ok;delete fe.ask;}
     save(fe); renderAll();
     var ct=openCmt===fe.id&&$('cm-'+fe.id), sa=$('s-'+fe.id);
@@ -676,6 +750,7 @@ document.addEventListener('change',function(ev){
     var e=byId(t.dataset.tick); if(!e)return;
     if(!canTick(e)){t.checked=!!e.done;return;}
     e.done=t.checked; if(e.done)e.doneAt=Date.now();else delete e.doneAt;
+    if(e.who==='both')tell(other(),WHO[me]+(e.done?' ticked off a mutual plan':' unticked a mutual plan'),desc(e),e.id);
     save(e); renderAll();
     var again=$('c-'+e.id); if(again)again.focus({preventScroll:true});
   }else if(t.id==='f-kind'||t.id==='f-who'||t.id==='f-time'||t.id==='f-time-end')syncKind();
@@ -689,12 +764,15 @@ document.addEventListener('submit',function(ev){
     if(!txt||!me||!byId(cid))return;
     openCmt=null; cmtDraft='';
     addComment(cid,txt.slice(0,300));
+    var cen=byId(cid); if(cen)tell(other(),WHO[me]+' commented on “'+cen.title+'”',txt.slice(0,140),cid);
     renderAll();
   }
 });
 document.addEventListener('click',function(ev){
   var t=ev.target.closest('button'); if(!t)return;
-  if(t.id==='signout-btn'){closeForm();signOut(auth);}
+  if(t.id==='signout-btn'){closeForm();(lsGet(PUSH)==='on'?pushOff():Promise.resolve()).then(function(){signOut(auth);});}
+  else if(t.id==='push-on'){pushOn();}
+  else if(t.id==='push-off'){pushOff();setStatus('Notifications off for this phone');}
   else if(t.id==='add-btn'){openForm(null,null);}
   else if(t.id==='hide-btn'){hideDone=!hideDone;lsSet(HIDE,hideDone?'1':'0');renderAll();}
   else if(t.id==='f-cancel'){closeForm();}
@@ -703,6 +781,7 @@ document.addEventListener('click',function(ev){
       var gid=editingId, ge=byId(gid);
       if(ge&&!canEdit(ge)){closeForm();return;}
       state.entries=state.entries.filter(function(e){return e.id!==gid;});
+      if(ge&&(ge.who==='both'||ge.ok||ge.dispute||ge.ask))tell(other(),WHO[me]+' removed '+(ge.who==='both'?'a mutual plan':'an entry'),desc(ge),'');
       closeForm(); drop(gid); renderAll();
     }else{t.dataset.armed='1';t.textContent='Tap again to remove';}
   }
@@ -724,6 +803,7 @@ document.addEventListener('click',function(ev){
     if(t.dataset.armed){
       if(editingId===de.id)closeForm();
       state.entries=state.entries.filter(function(e){return e.id!==de.id;});
+      if(de.who==='both'||de.ok||de.dispute||de.ask)tell(other(),WHO[me]+' removed '+(de.who==='both'?'a mutual plan':'an entry'),desc(de),'');
       drop(de.id); renderAll();
     }else{
       t.dataset.armed='1'; t.textContent='Sure?';
@@ -734,12 +814,13 @@ document.addEventListener('click',function(ev){
     var ve=byId(t.dataset.vid);
     if(!ve||!me||ve.who===me)return;
     if(ve.who==='both'&&(!ve.by||ve.by===me))return;
+    var vN=WHO[me], vMut=ve.who==='both', vTo=ownerOf(ve);
     if(t.dataset.verdict==='ok'){
-      if(!ve.dispute&&ve.ok===me)delete ve.ok;      // tap again: take the affirm back
-      else{ve.ok=me;delete ve.dispute;delete ve.ask;}
+      if(!ve.dispute&&ve.ok===me){delete ve.ok;tell(vTo,vN+(vMut?' took back their OK':' took back their affirm'),desc(ve),ve.id);}      // tap again: take the affirm back
+      else{ve.ok=me;delete ve.dispute;delete ve.ask;tell(vTo,vN+(vMut?' OK’d your plan':' affirmed your entry'),desc(ve),ve.id);}
     }else{
-      if(ve.dispute)delete ve.dispute;               // tap again: take the dispute back
-      else{ve.dispute=true;delete ve.ok;delete ve.ask;openCmt=ve.id;cmtDraft='';}
+      if(ve.dispute){delete ve.dispute;tell(vTo,vN+' withdrew a dispute',desc(ve),ve.id);}               // tap again: take the dispute back
+      else{ve.dispute=true;delete ve.ok;delete ve.ask;openCmt=ve.id;cmtDraft='';tell(vTo,vN+' disputed '+(vMut?'your plan':'your entry'),desc(ve),ve.id);}
     }
     save(ve); renderAll();
     if(openCmt===ve.id){var vt=$('cm-'+ve.id);if(vt)vt.focus({preventScroll:true});}
@@ -831,6 +912,7 @@ onAuthStateChanged(auth,function(user){
     $('app-screen').hidden=false;
     $('login-password').value=''; $('login-password').type='password'; $('login-msg').textContent='';
     boot(); renderAll(); listen();
+    if(me&&lsGet(PUSH)==='on'&&pushSupported()&&Notification.permission==='granted')registerToken(true).catch(function(){});
   }else{
     if(unsub){unsub();unsub=null;}
     me=null; state.entries=[]; loaded=false;

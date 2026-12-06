@@ -1,0 +1,21 @@
+# GitHub switches off scheduled workflows after 60 days with no commits.
+# This runs on the 1st of each month and switches both workflows back on, so reminders never stop.
+name: Keep notifications alive
+
+on:
+  schedule:
+    - cron: '17 4 1 * *'
+  workflow_dispatch: {}
+
+permissions:
+  actions: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          gh api -X PUT "repos/${{ github.repository }}/actions/workflows/notify.yml/enable"
+          gh api -X PUT "repos/${{ github.repository }}/actions/workflows/keepalive.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}

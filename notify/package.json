@@ -1,0 +1,9 @@
+{
+  "name": "jm-calendar-notify",
+  "private": true,
+  "description": "Sends the calendar's notifications and reminders. Run by GitHub Actions every 10 minutes.",
+  "type": "commonjs",
+  "dependencies": {
+    "firebase-admin": "^12.7.0"
+  }
+}
