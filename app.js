@@ -452,7 +452,7 @@ function renderMast(){
       }).join('')+'</div>';
     }).join('')+'</div>'+
     '<div class="controls"><button type="button" class="btn primary" id="add-btn">Add entry</button>'+
-    '<button type="button" class="btn" id="today-btn">Today</button>'+
+    '<button type="button" class="btn" id="today-btn">Top of list</button>'+
     '<button type="button" class="btn" id="hide-btn" aria-pressed="'+(hideDone?'true':'false')+'">'+(hideDone?'Show completed':'Hide completed')+'</button>'+
     '<span class="status" id="status" role="status">'+esc(statusText)+'</span></div>'+pushLine();
 }
@@ -839,10 +839,9 @@ document.addEventListener('click',function(ev){
     if(!reveal(t.dataset.next)&&odHidden){odHidden=false;lsSet(ODHIDE,'0');renderAll();reveal(t.dataset.next);}
   }
   else if(t.id==='today-btn'){
-    // Back to today: month strip to this month, list to the first entry from today on.
+    // Top of list: jump to the start of whichever tab is showing (and put the month strip back on this month).
     jumpToNow();
-    var nx=dated().filter(function(e){return lastDay(e)>=today&&(!hideDone||!e.done);})[0];
-    if(!nx||!reveal(nx.id))window.scrollTo({top:0,behavior:'auto'});
+    var ls=$('lists'); if(ls)ls.scrollIntoView({block:'start',behavior:'auto'});
   }
   else if(t.id==='old-btn'){showOld=!showOld;renderAll();}
   else if(t.id==='od-btn'){odHidden=!odHidden;lsSet(ODHIDE,odHidden?'1':'0');renderAll();var ob=$('od-btn');if(ob)ob.focus({preventScroll:true});}

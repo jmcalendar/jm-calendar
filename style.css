@@ -238,3 +238,4 @@ form.entry h2{margin:0;font-family:var(--display);font-weight:500;font-size:24px
 .pushline{margin:0;font-size:13px;color:var(--muted)}
 .pushline.on{color:var(--accent)}
 .pushline .linkbtn{margin-left:8px;font-size:13px}
+#lists{scroll-margin-top:12px}
