@@ -34,7 +34,7 @@ var CL={pairs:[],by:{}};
 var me=null;
 var hideDone=lsGet(HIDE)==='1';
 var editingId=null, formOpen=false;
-var openCmt=null, cmtDraft='', monthsPlaced=false;
+var openCmt=null, cmtDraft='', monthsPlaced=false, showOld=false;
 var statusText='Loading…';
 var today=iso(new Date());
 
@@ -391,8 +391,8 @@ function renderMonths(){
     if(s>en){var sw=s;s=en;en=sw;}
     while(s<=en&&g++<400){if(map[s]&&(p.lvl==='clash'||!map[s].cl))map[s].cl=p.lvl;s=addDays(s,1);}
   });
-  // Every month of this year and next year, whether or not they have entries.
-  var t=parse(today), firstIdx=t.getFullYear()*12, lastIdx=firstIdx+23, nowIdx=firstIdx+t.getMonth();
+  // From this month to the end of next year, whether or not they have entries.
+  var t=parse(today), nowIdx=t.getFullYear()*12+t.getMonth(), firstIdx=nowIdx, lastIdx=t.getFullYear()*12+23;
   var html='';
   for(var idx=firstIdx;idx<=lastIdx;idx++){
     var y=Math.floor(idx/12), mo=idx%12, days=new Date(y,mo+1,0).getDate();
@@ -439,8 +439,18 @@ function importBox(){
   if(!loaded||state.entries.length||!me)return '';
   return '<div class="import"><strong>Bring your entries across</strong><span class="hint">The online calendar is empty. Choose <b>entries-backup.json</b> (in your Documents folder) to copy your old entries in. You only need to do this once.</span><input type="file" id="import-file" accept=".json,application/json"></div>';
 }
+// Auto-tidy: entries ticked done more than 30 days ago drop out of the lists (they stay in Firebase).
+// Dated entries count from their last day; undated ones from when they were ticked.
+function isOld(e){
+  if(!e.done)return false;
+  if(e.kind==='date'&&e.start)return lastDay(e)<addDays(today,-30);
+  return +e.doneAt>0&&Date.now()-e.doneAt>30*864e5;
+}
 function renderLists(){
   var ds=dated(), split=view!=='clash'&&view!=='flag'&&view!=='new';
+  var oldN=0;
+  function tidy(list){if(!split||showOld)return list;var keep=list.filter(function(e){return !isOld(e);});oldN+=list.length-keep.length;return keep;}
+  ds=tidy(ds);
   // Overdue entries are lifted out into their own box at the top (normal views only).
   var od=split?ds.filter(isLate):[];
   if(split)ds=ds.filter(function(e){return !isLate(e);});
@@ -462,7 +472,7 @@ function renderLists(){
     });
     inner+='</ul>';
   }
-  function kind(k){return live().filter(function(e){return e.kind===k&&vis(e);});}
+  function kind(k){return tidy(live().filter(function(e){return e.kind===k&&vis(e);}));}
   var cl='';
   if(showCl()&&CL.pairs.length){
     cl='<section class="sec"><h2>Potential clashes<span>'+CL.pairs.length+' to sort out</span></h2><ul class="clist">'+CL.pairs.map(function(p){
@@ -490,10 +500,11 @@ function renderLists(){
     od.sort(function(a,b){return lastDay(a)<lastDay(b)?-1:lastDay(a)>lastDay(b)?1:0;});
     odh='<section class="sec overdue"><h2>Overdue<span>'+od.length+(od.length===1?' needs':' need')+' sorting</span></h2><ul class="rows">'+od.map(row).join('')+'</ul></section>';
   }
+  var olderBtn=oldN||showOld?'<p class="older"><button type="button" class="linkbtn" id="old-btn">'+(showOld?'Hide older completed entries':'Show '+oldN+' older completed '+(oldN===1?'entry':'entries')+' (done over 30 days ago)')+'</button></p>':'';
   $('lists').innerHTML=importBox()+odh+cl+section('On the calendar',ds,inner)+
     section('Every weekend',wk,plainRows(wk))+
     section('As soon as possible',as,plainRows(as))+
-    section('No date yet',tb,plainRows(tb));
+    section('No date yet',tb,plainRows(tb))+olderBtn;
 }
 function renderAll(){
   if(!booted)return;
@@ -623,7 +634,8 @@ document.addEventListener('change',function(ev){
   }else if(t.dataset&&t.dataset.tick){
     var e=byId(t.dataset.tick); if(!e)return;
     if(!canTick(e)){t.checked=!!e.done;return;}
-    e.done=t.checked; save(e); renderAll();
+    e.done=t.checked; if(e.done)e.doneAt=Date.now();else delete e.doneAt;
+    save(e); renderAll();
     var again=$('c-'+e.id); if(again)again.focus({preventScroll:true});
   }else if(t.id==='f-kind'||t.id==='f-who'||t.id==='f-time'||t.id==='f-time-end')syncKind();
 });
@@ -699,6 +711,7 @@ document.addEventListener('click',function(ev){
     else{t.dataset.armed='1';t.textContent='Delete?';t.classList.add('armed');}
   }
   else if(t.id==='now-btn'){jumpToNow();}
+  else if(t.id==='old-btn'){showOld=!showOld;renderAll();}
   else if(t.dataset.view){view=t.dataset.view;lsSet(VIEW,view);renderAll();}
   else if(t.dataset.go){reveal(t.dataset.go);}
   else if(t.dataset.edit){var e=byId(t.dataset.edit);if(e&&canEdit(e))openForm(e,null);}

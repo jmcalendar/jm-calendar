@@ -1,6 +1,6 @@
 // JC's Calendar service worker: lets the app open without a connection.
 // After changing any file, bump the number below (v1 to v2) so phones pick up the new version.
-const CACHE = 'jm-cal-v6';
+const CACHE = 'jm-cal-v8';
 const FILES = ['./', './index.html', './style.css', './app.js', './config.js', './manifest.json', './icon-192.png', './icon-512.png'];
 const EXTRA_HOSTS = ['www.gstatic.com', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 
