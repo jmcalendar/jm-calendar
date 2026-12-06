@@ -40,6 +40,9 @@ var statusText='Loading…';
 var today=iso(new Date());
 
 /* ---------- saving to Firebase ---------- */
+var stickyUntil=0;
+// A sticky message (restore / backup result) stays up for 20 seconds before 'Saved' can replace it.
+function note(t){stickyUntil=Date.now()+20000;setStatus(t);}
 function setStatus(t){statusText=t;var el=$('status');if(el)el.textContent=t;}
 function failed(err){
   var c=err&&err.code;
@@ -153,7 +156,7 @@ function listen(){
       list.push(e);
     });
     state.entries=list; loaded=true;
-    setStatus(snap.metadata.hasPendingWrites?'Saving…':snap.metadata.fromCache?'Offline: showing the last saved copy':'Saved');
+    if(Date.now()>stickyUntil)setStatus(snap.metadata.hasPendingWrites?'Saving…':snap.metadata.fromCache?'Offline: showing the last saved copy':'Saved');
     renderAll();
     if(pendingReveal&&snap.size){
       var pr=pendingReveal; pendingReveal=null;
@@ -169,23 +172,45 @@ function listen(){
 
 /* ---------- importing the old entries (one time) ---------- */
 function importFile(file){
+  // Restoring a backup. The Firestore rules only let each of you write your own entries
+  // (and mutual plans you made), so each restores their share from the same file.
   file.text().then(function(txt){
     var data=JSON.parse(txt);
-    var list=Array.isArray(data)?data:(data&&data.entries)||[];
-    var b=writeBatch(db), n=0;
-    list.forEach(function(e){
-      if(!e||!e.id||!e.title||!e.kind)return;
+    var list=(Array.isArray(data)?data:(data&&data.entries)||[]).filter(function(e){return e&&e.id&&e.title&&e.kind;});
+    if(!list.length){setStatus('That file has no entries in it');return;}
+    var mine=list.filter(function(e){return canEdit(e);}), theirs=list.length-mine.length;
+    if(!mine.length){note('None of the '+list.length+' entries in that file are yours. Ask '+WHO[other()]+' to import it.');return;}
+    setStatus('Restoring '+mine.length+' entries…');
+    return Promise.allSettled(mine.map(function(e){
       var d={};
       Object.keys(e).forEach(function(k){if(k!=='id'&&e[k]!==undefined)d[k]=e[k];});
-      b.set(doc(db,'entries',String(e.id)),d); n++;
+      return setDoc(doc(db,'entries',String(e.id)),d);
+    })).then(function(res){
+      var ok=res.filter(function(r){return r.status==='fulfilled';}).length, bad=res.length-ok;
+      var pron=other()==='mary'?'her':'his';
+      note('Restored '+ok+' of your entries'+(bad?' ('+bad+' couldn’t be written)':'')+(theirs?'. Ask '+WHO[other()]+' to import the same file for '+pron+' '+theirs+'.':'.'));
     });
-    if(!n){setStatus('That file has no entries in it');return;}
-    setStatus('Importing '+n+' entries…');
-    return b.commit().then(function(){setStatus('Imported '+n+' entries');});
   }).catch(function(err){
-    if(err instanceof SyntaxError)setStatus('That file isn’t readable. Choose entries-backup.json');
+    if(err instanceof SyntaxError)setStatus('That file isn’t readable. Choose a calendar backup (.json) file');
     else failed(err);
   });
+}
+// Backup: every entry for both of you, saved as one file you can keep and import again.
+function exportBackup(){
+  var list=state.entries.map(function(e){var c={};Object.keys(e).forEach(function(k){c[k]=e[k];});return c;});
+  if(!list.length){setStatus('Nothing to back up yet');return;}
+  var payload={app:'mary-john-calendar',version:1,exported:new Date().toISOString(),by:me,count:list.length,entries:list};
+  var name='calendar-backup-'+today+'.json';
+  var blob=new Blob([JSON.stringify(payload,null,1)],{type:'application/json'});
+  var file;try{file=new File([blob],name,{type:'application/json'});}catch(x){}
+  // Phones: use the share sheet ("Save to Files"); computers: a normal download.
+  if(file&&(isIOS()||/Android/i.test(navigator.userAgent))&&navigator.canShare&&navigator.canShare({files:[file]})){
+    navigator.share({files:[file],title:name}).then(function(){note('Backup saved: '+list.length+' entries');}).catch(function(){});
+    return;
+  }
+  var a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;document.body.appendChild(a);a.click();
+  setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},1000);
+  note('Backup downloaded: '+list.length+' entries');
 }
 
 /* ---------- helpers ---------- */
@@ -519,7 +544,7 @@ function ptrRow(e,x){
 }
 function importBox(){
   if(!loaded||state.entries.length||!me)return '';
-  return '<div class="import"><strong>Bring your entries across</strong><span class="hint">The online calendar is empty. Choose <b>entries-backup.json</b> (in your Documents folder) to copy your old entries in. You only need to do this once.</span><input type="file" id="import-file" accept=".json,application/json"></div>';
+  return '<div class="import"><strong>Bring your entries across</strong><span class="hint">The online calendar is empty. To restore, choose a calendar backup file (.json). Each of you restores your own entries from the same file.</span><input type="file" id="import-file" accept=".json,application/json"></div>';
 }
 // Auto-tidy: entries ticked done more than 30 days ago drop out of the lists (they stay in Firebase).
 // Dated entries count from their last day; undated ones from when they were ticked.
@@ -772,6 +797,7 @@ document.addEventListener('click',function(ev){
   var t=ev.target.closest('button'); if(!t)return;
   if(t.id==='signout-btn'){closeForm();(lsGet(PUSH)==='on'?pushOff():Promise.resolve()).then(function(){signOut(auth);});}
   else if(t.id==='push-on'){pushOn();}
+  else if(t.id==='backup-btn'){exportBackup();}
   else if(t.id==='push-off'){pushOff();setStatus('Notifications off for this phone');}
   else if(t.id==='add-btn'){openForm(null,null);}
   else if(t.id==='hide-btn'){hideDone=!hideDone;lsSet(HIDE,hideDone?'1':'0');renderAll();}
@@ -898,7 +924,7 @@ function boot(){
   booted=true;
   $('app').innerHTML='<header class="mast" id="mast"></header><div class="months" id="months" aria-label="Month view"></div>'+
     '<p class="hint">Tap any day to add an entry on that date. Scroll sideways for the rest of this year and next. <button type="button" class="linkbtn" id="now-btn">Back to this month</button></p><div id="formwrap"></div><div id="lists" style="display:flex;flex-direction:column;gap:32px"></div>'+
-    '<p class="foot"><label for="import-file2">Import entries<input type="file" id="import-file2" accept=".json,application/json" hidden></label></p>';
+    '<p class="foot"><button type="button" class="linkbtn" id="backup-btn">Download backup</button> · <label for="import-file2">Import entries<input type="file" id="import-file2" accept=".json,application/json" hidden></label></p>';
   // Floating "back to top" button: shows once you've scrolled down, sits bottom-right.
   var fab=document.createElement('button');
   fab.type='button'; fab.id='top-fab'; fab.className='fab'; fab.setAttribute('aria-label','Back to top'); fab.textContent='↑';
