@@ -891,7 +891,11 @@ document.addEventListener('click',function(ev){
   }
   else if(t.id==='old-btn'){showOld=!showOld;renderAll();}
   else if(t.id==='od-btn'){odHidden=!odHidden;lsSet(ODHIDE,odHidden?'1':'0');renderAll();var ob=$('od-btn');if(ob)ob.focus({preventScroll:true});}
-  else if(t.dataset.view){view=t.dataset.view;lsSet(VIEW,view);renderAll();}
+  else if(t.dataset.view){
+    // Picking a tab takes you to the top of that tab's list, like "Top of list".
+    view=t.dataset.view;lsSet(VIEW,view);renderAll();
+    var lv=$('lists'); if(lv)lv.scrollIntoView({block:'start',behavior:'auto'});
+  }
   else if(t.dataset.go){reveal(t.dataset.go);}
   else if(t.dataset.edit){var e=byId(t.dataset.edit);if(e&&canEdit(e))openForm(e,null);}
   else if(t.dataset.day){openForm(null,t.dataset.day);}
@@ -950,7 +954,7 @@ function boot(){
   fab.type='button'; fab.id='top-fab'; fab.className='fab'; fab.setAttribute('aria-label','Back to top'); fab.textContent='↑';
   fab.addEventListener('click',function(){window.scrollTo({top:0,behavior:'smooth'});});
   document.body.appendChild(fab);
-  var onScroll=function(){fab.classList.toggle('show',window.scrollY>600&&!$('app-screen').hidden);};
+  var onScroll=function(){fab.classList.toggle('show',window.scrollY>150&&!$('app-screen').hidden);};
   window.addEventListener('scroll',onScroll,{passive:true}); onScroll();
   setInterval(renderAll,600000);
 }
