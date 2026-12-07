@@ -140,7 +140,7 @@ var pendingReveal=new URLSearchParams(location.search).get('e');
 function cmtList(e){
   var out=[];
   if(Array.isArray(e.comments))e.comments.forEach(function(c,i){if(c)out.push({cid:'old'+(+c.at||i),by:c.by,at:c.at,text:c.text,legacy:true,raw:c});});
-  if(e.cm&&typeof e.cm==='object')Object.keys(e.cm).forEach(function(k){var c=e.cm[k];if(c)out.push({cid:k,by:c.by,at:c.at,text:c.text,del:c.del});});
+  if(e.cm&&typeof e.cm==='object')Object.keys(e.cm).forEach(function(k){var c=e.cm[k];if(c)out.push({cid:k,by:c.by,at:c.at,text:c.text,del:c.del,up:c.up||{}});});
   return out.sort(function(a,b){return (+a.at||0)-(+b.at||0);});
 }
 function listen(){
@@ -343,6 +343,15 @@ function flagSw(e){
   }
   return '<label class="sw" for="s-'+id+'"><input type="checkbox" role="switch" id="s-'+id+'" data-flag="'+f+'" data-fid="'+id+'"'+(e[f]?' checked':'')+'><span>'+(f==='ask'?'Second opinion':'Dispute')+'</span></label>';
 }
+// Thumbs up: the other person can 👍 a comment (tap again to take it back).
+// The comment's writer sees who gave it one.
+function thumb(e,c){
+  if(c.legacy)return '';
+  var who=Object.keys(c.up||{}).filter(function(w){return c.up[w]&&WHO[w];});
+  if(c.by===me)return who.length?'<span class="thumbs">👍 '+who.map(function(w){return WHO[w];}).join(', ')+'</span>':'';
+  var mineUp=!!(c.up&&c.up[me]);
+  return '<button type="button" class="thumb" data-tup="'+esc(e.id)+'" data-tci="'+esc(c.cid)+'" aria-pressed="'+(mineUp?'true':'false')+'" aria-label="'+(mineUp?'Take back your thumbs up':'Thumbs up this comment')+'">👍'+(mineUp?' <span>You</span>':'')+'</button>';
+}
 function cmtHint(e){
   var other=WHO[me==='john'?'mary':'john'];
   if(e.who===me&&e.ask)return 'What would you like '+other+' to look at? (optional)';
@@ -366,7 +375,7 @@ function comments(e){
     var fresh=c.by!==me&&Date.now()-(+c.at||0)<864e5;
     out+='<p class="cmt '+(c.by==='mary'?'mary':c.by==='john'?'john':'')+'"><b>'+cmtWho(c.by)+'</b>'+(fresh?' <span class="cnew">new</span>':'')+'<small>'+esc(cmtWhen(c.at))+'</small>'+
       (c.by===me?'<button type="button" class="cx" data-cdel="'+id+'" data-ci="'+esc(c.cid)+'" aria-label="Delete your comment">×</button>':'')+
-      '<span>'+esc(c.text)+'</span></p>';
+      '<span class="ct">'+esc(c.text)+'</span>'+thumb(e,c)+'</p>';
   });
   if(openCmt===e.id){
     out+='<form class="cform" data-cform="'+id+'"><label class="vh" for="cm-'+id+'">Your comment</label><textarea id="cm-'+id+'" maxlength="300" rows="2" placeholder="'+esc(cmtHint(e))+'">'+esc(cmtDraft)+'</textarea>'+
@@ -853,6 +862,17 @@ document.addEventListener('click',function(ev){
   }
   else if(t.dataset.copen){openCmt=t.dataset.copen;cmtDraft='';renderAll();var ta=$('cm-'+openCmt);if(ta)ta.focus();}
   else if(t.dataset.ccancel){openCmt=null;cmtDraft='';renderAll();}
+  else if(t.dataset.tup){
+    var te=byId(t.dataset.tup), tc=te?cmtList(te).filter(function(x){return x.cid===t.dataset.tci;})[0]:null;
+    if(!tc||tc.legacy||tc.del||tc.by===me||!me)return;
+    var on=!(tc.up&&tc.up[me]), tu={};
+    tu['cm.'+tc.cid+'.up.'+me]=on?true:deleteField();
+    // Show it straight away; Firebase confirms a moment later.
+    if(te.cm&&te.cm[tc.cid]){te.cm[tc.cid].up=te.cm[tc.cid].up||{};if(on)te.cm[tc.cid].up[me]=true;else delete te.cm[tc.cid].up[me];}
+    renderAll(); setStatus('Saving…');
+    updateDoc(doc(db,'entries',te.id),tu).catch(failed);
+    if(on)tell(tc.by,WHO[me]+' 👍 your comment on “'+te.title+'”',(tc.text||'').slice(0,100),te.id);
+  }
   else if(t.dataset.cdel){
     var ce=byId(t.dataset.cdel), c=ce?cmtList(ce).filter(function(x){return x.cid===t.dataset.ci;})[0]:null;
     if(!c||c.by!==me||c.del)return;
