@@ -250,3 +250,7 @@ form.entry h2{margin:0;font-family:var(--display);font-weight:500;font-size:24px
 .cmt .thumb span,.cmt .thumbs{font-size:12px}
 .cmt .thumbs{color:var(--muted)}
 .cmt .ct{flex-basis:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+/* Gentle fade when a tab's list changes. */
+@keyframes listfade{from{opacity:.25;transform:translateY(6px)}to{opacity:1;transform:none}}
+#lists.fade{animation:listfade .35s ease-out}
+@media (prefers-reduced-motion: reduce){#lists.fade{animation:none}}

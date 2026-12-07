@@ -535,9 +535,13 @@ function renderMonths(){
   if(monthsPlaced)box.scrollLeft=keep;
   else{monthsPlaced=true;jumpToNow();}
 }
-function jumpToNow(){
+// Gentle scrolling everywhere, unless the phone is set to reduce motion.
+function glide(){return window.matchMedia&&matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth';}
+function jumpToNow(smooth){
   var box=$('months'), cur=box&&box.querySelector('.month.now');
-  if(cur)box.scrollLeft+=cur.getBoundingClientRect().left-box.getBoundingClientRect().left;
+  if(!cur)return;
+  var left=box.scrollLeft+cur.getBoundingClientRect().left-box.getBoundingClientRect().left;
+  if(smooth&&box.scrollTo)box.scrollTo({left:left,behavior:glide()});else box.scrollLeft=left;
 }
 function spill(e){
   if(e.kind!=='date'||isRange(e)||!e.time||!e.timeEnd||e.timeEnd>e.time)return null;
@@ -691,7 +695,7 @@ function openForm(entry,presetDate){
       '<button type="button" class="btn" id="f-cancel">Cancel</button>'+
       (entry?'<button type="button" class="btn danger" id="f-remove">Remove entry</button>':'')+'</div></form>';
   syncKind();
-  $('formwrap').scrollIntoView({block:'start',behavior:'auto'});
+  $('formwrap').scrollIntoView({block:'start',behavior:glide()});
   if(!presetDate||entry)$('f-title').focus();else $('f-title').focus({preventScroll:true});
 }
 function syncKind(){
@@ -754,7 +758,7 @@ function submitForm(){
 function reveal(id){
   var r=document.querySelector('.row[data-id="'+id+'"]');
   if(!r)return false;
-  r.scrollIntoView({block:'center',behavior:'auto'});
+  r.scrollIntoView({block:'center',behavior:glide()});
   r.classList.remove('flash'); void r.offsetWidth; r.classList.add('flash');
   return true;
 }
@@ -879,22 +883,22 @@ document.addEventListener('click',function(ev){
     if(t.dataset.armed)removeComment(ce.id,c);
     else{t.dataset.armed='1';t.textContent='Delete?';t.classList.add('armed');}
   }
-  else if(t.id==='now-btn'){jumpToNow();}
+  else if(t.id==='now-btn'){jumpToNow(true);}
   else if(t.dataset.next){
     // Next up: jump to that entry in the list (opening the Overdue box if it's tucked away there).
     if(!reveal(t.dataset.next)&&odHidden){odHidden=false;lsSet(ODHIDE,'0');renderAll();reveal(t.dataset.next);}
   }
   else if(t.id==='today-btn'){
     // Top of list: jump to the start of whichever tab is showing (and put the month strip back on this month).
-    jumpToNow();
-    var ls=$('lists'); if(ls)ls.scrollIntoView({block:'start',behavior:'auto'});
+    jumpToNow(true);
+    var ls=$('lists'); if(ls)ls.scrollIntoView({block:'start',behavior:glide()});
   }
   else if(t.id==='old-btn'){showOld=!showOld;renderAll();}
   else if(t.id==='od-btn'){odHidden=!odHidden;lsSet(ODHIDE,odHidden?'1':'0');renderAll();var ob=$('od-btn');if(ob)ob.focus({preventScroll:true});}
   else if(t.dataset.view){
     // Picking a tab takes you to the top of that tab's list, like "Top of list".
     view=t.dataset.view;lsSet(VIEW,view);renderAll();
-    var lv=$('lists'); if(lv)lv.scrollIntoView({block:'start',behavior:'auto'});
+    var lv=$('lists'); if(lv){lv.classList.remove('fade');void lv.offsetWidth;lv.classList.add('fade');lv.scrollIntoView({block:'start',behavior:glide()});}
   }
   else if(t.dataset.go){reveal(t.dataset.go);}
   else if(t.dataset.edit){var e=byId(t.dataset.edit);if(e&&canEdit(e))openForm(e,null);}
@@ -952,7 +956,7 @@ function boot(){
   // Floating "back to top" button: shows once you've scrolled down, sits bottom-right.
   var fab=document.createElement('button');
   fab.type='button'; fab.id='top-fab'; fab.className='fab'; fab.setAttribute('aria-label','Back to top'); fab.textContent='↑';
-  fab.addEventListener('click',function(){window.scrollTo({top:0,behavior:'smooth'});});
+  fab.addEventListener('click',function(){window.scrollTo({top:0,behavior:glide()});});
   document.body.appendChild(fab);
   var onScroll=function(){fab.classList.toggle('show',window.scrollY>150&&!$('app-screen').hidden);};
   window.addEventListener('scroll',onScroll,{passive:true}); onScroll();
