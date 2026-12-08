@@ -59,7 +59,7 @@ h1 em{font-style:italic;color:var(--accent)}
 .sw input[data-flag="ask"]:checked{background:#F5A800}
 .sw input[data-flag="dispute"]:checked{background:#C5372E}
 .row.ptr{min-height:48px}
-.row.ptr .title{font-weight:400;font-style:italic;font-size:15px;color:var(--muted)}
+.row.ptr .title{font-weight:400;font-style:italic;font-size:18.75px;color:var(--muted)}
 .row.ptr .dn{font-size:19px;color:var(--muted)}
 .mini{align-self:flex-start;min-height:36px;padding:0 14px;border-radius:18px;border:1px solid var(--accent);background:transparent;color:var(--accent);font-size:13px;font-weight:600;cursor:pointer}
 .segs .seg button{font-size:14px}
@@ -124,7 +124,7 @@ ul.rows{list-style:none;margin:0;padding:0}
 .when .dn{font-family:var(--display);font-size:26px}
 .when .dn.rg{font-size:19px;padding-top:3px}
 .what{min-width:0;display:flex;flex-direction:column;gap:3px;padding:4px 0}
-.title{font-weight:500;font-size:16.5px;overflow-wrap:anywhere}
+.title{font-weight:500;font-size:20.5px;line-height:1.25;overflow-wrap:anywhere}
 .meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:13px;color:var(--muted)}
 .meta:empty{display:none}
 /* A thin divider between the plain details on an entry: Mutual | Made mutual by John | Mon 21 Dec to Tue 22 Dec */
