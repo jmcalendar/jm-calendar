@@ -263,3 +263,4 @@ form.entry h2{margin:0;font-family:var(--display);font-weight:500;font-size:24px
 .donebadge.pop{animation:donepop .45s cubic-bezier(.3,1.6,.5,1)}
 @keyframes donepop{0%{transform:scale(.3);opacity:0}60%{transform:scale(1.15);opacity:1}100%{transform:scale(1)}}
 @media (prefers-reduced-motion: reduce){.donebadge.pop{animation:none}}
+.donehint{display:block;font-size:10px;line-height:1.4;color:var(--muted);opacity:.7;letter-spacing:.02em}

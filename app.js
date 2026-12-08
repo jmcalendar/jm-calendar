@@ -416,7 +416,7 @@ function row(e){
   return '<li class="row'+(isD?' dated':'')+(e.done?' done':'')+(tk?'':' theirs')+mark+'" data-id="'+esc(e.id)+'">'+
     '<label class="tick" for="c-'+esc(e.id)+'"><input type="checkbox" id="c-'+esc(e.id)+'" data-tick="'+esc(e.id)+'"'+(e.done?' checked':'')+(tk?'':' disabled')+' aria-label="Done: '+esc(e.title)+(tk?'':' ('+WHO[e.who]+'’s entry)')+'">'+
       // DONE! pill under the tick box, on your own entries and mutual plans only.
-      (e.done&&me&&(e.who===me||e.who==='both')?'<span class="donebadge'+(justDone===e.id?' pop':'')+'" aria-hidden="true">DONE!</span>':'')+'</label>'+
+      (me&&(e.who===me||e.who==='both')?(e.done?'<span class="donebadge'+(justDone===e.id?' pop':'')+'" aria-hidden="true">DONE!</span>':'<span class="donehint" aria-hidden="true">Done?</span>'):'')+'</label>'+
     (isD?whenCell(e):'')+
     '<div class="what"><span class="title">'+esc(e.title)+(isLate(e)?' <span class="wave" role="img" aria-label="Overdue">👋</span>':'')+(isNew(e)?' <span class="new">NEW</span>':'')+'</span><span class="meta">'+chips(e)+'</span>'+flagSw(e)+mutSw(e)+resolveBtns(e)+comments(e)+'</div>'+
     (ok?'<div class="acts"><button type="button" class="edit" data-edit="'+esc(e.id)+'" aria-label="Edit '+esc(e.title)+'">Edit</button>'+
