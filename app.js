@@ -289,8 +289,14 @@ function computeClashes(){
 function whoTag(w){return '<span class="who"><i class="pip '+w+'"></i>'+WHO[w]+'</span>';}
 function otherName(o){return o.who==='both'?'mutual plan':WHO[o.who];}
 function shortDate(s){var d=parse(s);return WD[d.getDay()]+' '+d.getDate()+' '+MON[d.getMonth()].slice(0,3);}
+function ppWas(p){return p&&p.from?shortDate(p.from)+(p.fromTime?' '+p.fromTime:''):'';}
 function chips(e){
   var out='';
+  if(e.postponed&&!e.done&&(e.postponed.by==='john'||e.postponed.by==='mary')){
+    var pp=e.postponed, waiting=e.who==='both'?awaitingOk(e):(!!e.ask&&!e.ok&&!e.dispute);
+    out+='<span class="chip'+(waiting?' amber':'')+'">Postponed by '+WHO[pp.by]+(pp.from?' (was '+esc(ppWas(pp))+')':'')+
+      (waiting?', waiting for '+WHO[pp.by==='john'?'mary':'john']:'')+'</span>';
+  }
   if(e.kind==='date'&&!e.done){
     if(isLate(e))out+='<span class="chip late">'+lateText(e)+'</span>';
     else if(e.start<=today)out+='<span class="chip">Today</span>';
@@ -354,6 +360,7 @@ function thumb(e,c){
 }
 function cmtHint(e){
   var other=WHO[me==='john'?'mary':'john'];
+  if(e.postponed&&e.postponed.by===me&&(e.ask||awaitingOk(e)))return 'Why is it postponed? (optional)';
   if(e.who===me&&e.ask)return 'What would you like '+other+' to look at? (optional)';
   if(e.who!==me&&e.dispute)return 'Why are you disputing this? (optional)';
   if(e.who==='both'&&e.by===me)return 'Anything '+other+' should know? (optional)';
@@ -410,7 +417,8 @@ function row(e){
     '<label class="tick" for="c-'+esc(e.id)+'"><input type="checkbox" id="c-'+esc(e.id)+'" data-tick="'+esc(e.id)+'"'+(e.done?' checked':'')+(tk?'':' disabled')+' aria-label="Done: '+esc(e.title)+(tk?'':' ('+WHO[e.who]+'’s entry)')+'"></label>'+
     (isD?whenCell(e):'')+
     '<div class="what"><span class="title">'+esc(e.title)+(isLate(e)?' <span class="wave" role="img" aria-label="Overdue">👋</span>':'')+(isNew(e)?' <span class="new">NEW</span>':'')+'</span><span class="meta">'+chips(e)+'</span>'+flagSw(e)+mutSw(e)+resolveBtns(e)+comments(e)+'</div>'+
-    (ok?'<div class="acts"><button type="button" class="edit" data-edit="'+esc(e.id)+'" aria-label="Edit '+esc(e.title)+'">Edit</button><button type="button" class="edit del" data-del="'+esc(e.id)+'" aria-label="Delete '+esc(e.title)+'">Delete</button></div>':'<span></span>')+'</li>';
+    (ok?'<div class="acts"><button type="button" class="edit" data-edit="'+esc(e.id)+'" aria-label="Edit '+esc(e.title)+'">Edit</button>'+
+      (isD&&!e.done?'<button type="button" class="edit" data-pp="'+esc(e.id)+'" aria-label="Postpone '+esc(e.title)+'">Postpone</button>':'')+'<button type="button" class="edit del" data-del="'+esc(e.id)+'" aria-label="Delete '+esc(e.title)+'">Delete</button></div>':'<span></span>')+'</li>';
 }
 function section(title,items,inner){
   var left=items.filter(function(e){return !e.done;}).length;
@@ -710,6 +718,44 @@ function syncKind(){
   $('f-dates').className='pair'+(k==='range'?'':' one');
   $('f-start-l').textContent=k==='range'?'From':'Date';
 }
+/* ---------- postpone ---------- */
+// Only on your own entries (or mutual plans you made). Moves it to a new date, or to "No date yet",
+// keeps "was Tue 8 Dec", and asks the other person to affirm (or OK, for a mutual plan).
+function openPostpone(e){
+  formOpen=true; editingId=e.id;
+  $('formwrap').innerHTML='<form class="entry" id="pp-form" data-pid="'+esc(e.id)+'" novalidate>'+
+    '<h2>Postpone “'+esc(e.title)+'”</h2>'+
+    '<p class="hint">Currently '+esc(shortDate(e.start))+(e.time?' at '+esc(e.time):'')+(e.end&&e.end!==e.start?' to '+esc(shortDate(e.end)):'')+'. '+WHO[other()]+' will be asked to '+(e.who==='both'?'OK':'affirm')+' the change.</p>'+
+    '<div class="pair" id="pp-dates"><div class="field"><label for="pp-date">New date</label><input id="pp-date" type="date" min="'+today+'" value=""></div>'+
+      '<div class="field"><label for="pp-time">Time (optional)</label><input id="pp-time" type="time" value="'+esc(e.time||'')+'"></div></div>'+
+    '<label class="ppcheck" for="pp-tbd"><input type="checkbox" id="pp-tbd"> Date to be decided</label>'+
+    '<p class="err" id="pp-err" role="alert"></p>'+
+    '<div class="actions"><button type="submit" class="btn primary">Postpone</button><button type="button" class="btn" id="f-cancel">Cancel</button></div></form>';
+  $('formwrap').scrollIntoView({block:'start',behavior:glide()});
+  $('pp-date').focus({preventScroll:true});
+}
+function dayGap(a,b){return Math.round((parse(b)-parse(a))/864e5);}
+function submitPostpone(id){
+  var e=byId(id); if(!e||!canEdit(e))return closeForm();
+  var tbd=$('pp-tbd').checked, nd=$('pp-date').value, nt=$('pp-time').value;
+  if(!tbd&&!nd){$('pp-err').textContent='Choose a new date, or tick “Date to be decided”.';$('pp-date').focus();return;}
+  if(!tbd&&nd===e.start&&(nt||'')===(e.time||'')){$('pp-err').textContent='That’s the same date and time it already has.';return;}
+  e.postponed={by:me,at:Date.now(),from:e.start,fromTime:e.time||''};
+  if(tbd){
+    e.kind='tbc'; ['start','end','time','timeEnd','span'].forEach(function(k){delete e[k];});
+  }else{
+    var len=e.end?dayGap(e.start,e.end):0;
+    e.start=nd; if(len>0)e.end=addDays(nd,len);else delete e.end;
+    if(nt){if(e.timeEnd&&e.time&&nt!==e.time){delete e.timeEnd;delete e.span;}e.time=nt;}else{delete e.time;delete e.timeEnd;delete e.span;}
+  }
+  // The other person has to look again: a second-opinion request on your entry, or back to "waiting for OK" on a mutual plan.
+  delete e.ok; if(e.who!=='both')e.ask=true;
+  delete e.mergedInto; if(e.okWith)delete e.okWith;
+  tell(other(),WHO[me]+' postponed “'+e.title+'”',tbd?'New date to be decided (was '+ppWas(e.postponed)+')':'Now '+shortDate(e.start)+(e.time?' '+e.time:'')+' (was '+ppWas(e.postponed)+')',e.id);
+  closeForm(); openCmt=e.id; cmtDraft='';
+  save(e); renderAll(); reveal(e.id);
+  var ct=$('cm-'+e.id); if(ct)ct.focus({preventScroll:true});
+}
 function closeForm(){formOpen=false;editingId=null;$('formwrap').innerHTML='';}
 function submitForm(){
   var title=$('f-title').value.trim(), k=$('f-kind').value, start=$('f-start').value, end=$('f-end').value, note=$('f-note').value.trim();
@@ -793,10 +839,12 @@ document.addEventListener('change',function(ev){
     var again=$('c-'+e.id); if(again)again.focus({preventScroll:true});
   }else if(t.id==='f-kind'||t.id==='f-who'||t.id==='f-time'||t.id==='f-time-end')syncKind();
 });
+document.addEventListener('change',function(ev){if(ev.target.id==='pp-tbd'){var off=ev.target.checked;$('pp-date').disabled=off;$('pp-time').disabled=off;$('pp-err').textContent='';}});
 document.addEventListener('input',function(ev){if(ev.target.id&&ev.target.id.indexOf('cm-')===0)cmtDraft=ev.target.value;});
 document.addEventListener('submit',function(ev){
   ev.preventDefault();
   if(ev.target.id==='entry-form')submitForm();
+  else if(ev.target.id==='pp-form')submitPostpone(ev.target.dataset.pid);
   else if(ev.target.dataset.cform){
     var cid=ev.target.dataset.cform, txt=cmtDraft.trim();
     if(!txt||!me||!byId(cid))return;
@@ -901,6 +949,7 @@ document.addEventListener('click',function(ev){
     var lv=$('lists'); if(lv){lv.classList.remove('fade');void lv.offsetWidth;lv.classList.add('fade');lv.scrollIntoView({block:'start',behavior:glide()});}
   }
   else if(t.dataset.go){reveal(t.dataset.go);}
+  else if(t.dataset.pp){var pe=byId(t.dataset.pp);if(pe&&canEdit(pe))openPostpone(pe);}
   else if(t.dataset.edit){var e=byId(t.dataset.edit);if(e&&canEdit(e))openForm(e,null);}
   else if(t.dataset.day){openForm(null,t.dataset.day);}
 });
