@@ -35,7 +35,7 @@ var CL={pairs:[],by:{}};
 var me=null;
 var hideDone=lsGet(HIDE)==='1', odHidden=lsGet(ODHIDE)==='1';
 var editingId=null, formOpen=false;
-var openCmt=null, cmtDraft='', monthsPlaced=false, showOld=false;
+var openCmt=null, cmtDraft='', monthsPlaced=false, showOld=false, justDone=null;
 var statusText='Loading…';
 var today=iso(new Date());
 
@@ -414,7 +414,9 @@ function row(e){
   var isD=e.kind==='date', cs=showCl()?CL.by[e.id]:null, mark='', ok=canEdit(e), tk=canTick(e);
   if(cs)mark=cs.some(function(c){return c.lvl==='clash';})?' hard':' soft';
   return '<li class="row'+(isD?' dated':'')+(e.done?' done':'')+(tk?'':' theirs')+mark+'" data-id="'+esc(e.id)+'">'+
-    '<label class="tick" for="c-'+esc(e.id)+'"><input type="checkbox" id="c-'+esc(e.id)+'" data-tick="'+esc(e.id)+'"'+(e.done?' checked':'')+(tk?'':' disabled')+' aria-label="Done: '+esc(e.title)+(tk?'':' ('+WHO[e.who]+'’s entry)')+'"></label>'+
+    '<label class="tick" for="c-'+esc(e.id)+'"><input type="checkbox" id="c-'+esc(e.id)+'" data-tick="'+esc(e.id)+'"'+(e.done?' checked':'')+(tk?'':' disabled')+' aria-label="Done: '+esc(e.title)+(tk?'':' ('+WHO[e.who]+'’s entry)')+'">'+
+      // DONE! pill under the tick box, on your own entries and mutual plans only.
+      (e.done&&me&&(e.who===me||e.who==='both')?'<span class="donebadge'+(justDone===e.id?' pop':'')+'" aria-hidden="true">DONE!</span>':'')+'</label>'+
     (isD?whenCell(e):'')+
     '<div class="what"><span class="title">'+esc(e.title)+(isLate(e)?' <span class="wave" role="img" aria-label="Overdue">👋</span>':'')+(isNew(e)?' <span class="new">NEW</span>':'')+'</span><span class="meta">'+chips(e)+'</span>'+flagSw(e)+mutSw(e)+resolveBtns(e)+comments(e)+'</div>'+
     (ok?'<div class="acts"><button type="button" class="edit" data-edit="'+esc(e.id)+'" aria-label="Edit '+esc(e.title)+'">Edit</button>'+
@@ -834,6 +836,7 @@ document.addEventListener('change',function(ev){
     var e=byId(t.dataset.tick); if(!e)return;
     if(!canTick(e)){t.checked=!!e.done;return;}
     e.done=t.checked; if(e.done)e.doneAt=Date.now();else delete e.doneAt;
+    justDone=e.done?e.id:null; setTimeout(function(){justDone=null;},700);
     if(e.who==='both')tell(other(),WHO[me]+(e.done?' ticked off a mutual plan':' unticked a mutual plan'),desc(e),e.id);
     save(e); renderAll();
     var again=$('c-'+e.id); if(again)again.focus({preventScroll:true});

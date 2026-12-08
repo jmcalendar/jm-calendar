@@ -257,3 +257,9 @@ form.entry h2{margin:0;font-family:var(--display);font-weight:500;font-size:24px
 /* Postpone box. */
 .ppcheck{display:flex;align-items:center;gap:10px;min-height:44px;font-size:15px;cursor:pointer}
 .ppcheck input{width:22px;height:22px;accent-color:var(--accent)}
+/* DONE! pill under the tick box (own entries and mutual plans). */
+.tick{height:auto;min-height:44px;grid-auto-flow:row;row-gap:3px;align-content:center}
+.donebadge{display:block;padding:1px 5px;border-radius:6px;background:var(--accent);color:var(--on-accent);font-size:9px;font-weight:700;letter-spacing:.06em;line-height:1.4}
+.donebadge.pop{animation:donepop .45s cubic-bezier(.3,1.6,.5,1)}
+@keyframes donepop{0%{transform:scale(.3);opacity:0}60%{transform:scale(1.15);opacity:1}100%{transform:scale(1)}}
+@media (prefers-reduced-motion: reduce){.donebadge.pop{animation:none}}
