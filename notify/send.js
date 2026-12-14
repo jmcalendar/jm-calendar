@@ -47,28 +47,84 @@ function niceDay(date, now) {
   return new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1, d)));
 }
 
+/* ---------- repeating entries ---------- */
+// Same maths as the app: repeat dates count from rAnchor (the date the repeat was set on).
+const REPS = { day: 1, week: 7, '2week': 14, month: 'm', year: 'y' };
+function addMonthsClamp(d, k) {
+  const [y0, m0, dd] = d.split('-').map(Number);
+  let m = m0 - 1 + k; const y = y0 + Math.floor(m / 12); m = ((m % 12) + 12) % 12;
+  const dim = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return y + '-' + String(m + 1).padStart(2, '0') + '-' + String(Math.min(dd, dim)).padStart(2, '0');
+}
+function occ(anchor, rep, k) {
+  const s = REPS[rep];
+  if (typeof s === 'number') return addDays(anchor, s * k);
+  if (s === 'm') return addMonthsClamp(anchor, k);
+  if (s === 'y') return addMonthsClamp(anchor, 12 * k);
+  return null;
+}
+// Every date this entry falls on from its current date up to `upto` (inclusive).
+function occurrences(e, upto) {
+  if (!REPS[e.repeat]) return [e.start];
+  const a = e.rAnchor || e.start, out = [e.start];
+  let k = 0, n = occ(a, e.repeat, k), g = 0;
+  while (n <= e.start && g++ < 5000) n = occ(a, e.repeat, ++k);
+  g = 0;
+  while (n <= upto && (!e.repeatUntil || n <= e.repeatUntil) && g++ < 400) { out.push(n); n = occ(a, e.repeat, ++k); }
+  return out;
+}
+
 /* ---------- reminders ---------- */
 // When does this entry's reminder go off? Returns epoch ms, or null for no reminder.
 // Choices (set per entry in the app): none, at, 15, 60, morning, daybefore.
 // Default: 1 hour before if the entry has a time, otherwise 8am on the day.
-function reminderTime(e) {
-  if (e.kind !== 'date' || !e.start || e.done) return null;
-  const choice = e.remind || (e.time ? '60' : 'morning');
-  if (choice === 'none') return null;
-  // An overnight entry marked "ends on this date, starts the day before" starts on the previous day.
-  const startDay = (e.time && e.timeEnd && e.timeEnd <= e.time && e.span === 'prev') ? addDays(e.start, -1) : e.start;
-  if (choice === 'morning') return localToEpoch(e.start, '08:00');
-  if (choice === 'daybefore') return localToEpoch(addDays(startDay, -1), '18:00');
-  if (!e.time) return localToEpoch(e.start, '08:00'); // "at / 15 / 60" with no time: fall back to 8am
-  const start = localToEpoch(startDay, e.time);
-  if (choice === 'at') return start;
-  if (choice === '15') return start - 15 * 60000;
-  return start - 60 * 60000;
+// Which reminders an entry wants. New entries store a list ("reminds"); older ones a single "remind".
+// Codes: week (8am a week before), daybefore (6pm the day before), morning (8am on the day),
+//        60 / 15 (minutes before the start time), at (the start time).
+function reminderCodes(e) {
+  if (Array.isArray(e.reminds)) return e.reminds;
+  if (e.remind === 'none') return [];
+  if (e.remind) return [e.remind];
+  return [e.time ? '60' : 'morning'];   // Automatic
 }
-function reminderText(e, now) {
-  const startDay = (e.time && e.timeEnd && e.timeEnd <= e.time && e.span === 'prev') ? addDays(e.start, -1) : e.start;
-  let when = niceDay(startDay, now) + (e.time ? ' at ' + e.time : '');
+function startDayOf(e) {
+  // An overnight entry marked "ends on this date, starts the day before" starts on the previous day.
+  return (e.time && e.timeEnd && e.timeEnd <= e.time && e.span === 'prev') ? addDays(e.start, -1) : e.start;
+}
+function startEpoch(e) { return localToEpoch(startDayOf(e), e.time || '08:00'); }
+// Every reminder time for one date of an entry: [{ due, kind }], earliest first, no duplicates.
+function reminderTimes(e) {
+  if (e.kind !== 'date' || !e.start || e.done) return [];
+  const sd = startDayOf(e), start = startEpoch(e), out = [];
+  for (const c of reminderCodes(e)) {
+    if (c === 'week') out.push(localToEpoch(addDays(sd, -7), '08:00'));
+    else if (c === 'daybefore') out.push(localToEpoch(addDays(sd, -1), '18:00'));
+    else if (c === 'morning') out.push(localToEpoch(e.start, '08:00'));
+    else if (!e.time) out.push(localToEpoch(e.start, '08:00'));  // "at / 15 / 60" with no time: 8am
+    else if (c === 'at') out.push(start);
+    else if (c === '15') out.push(start - 15 * 60000);
+    else if (c === '60') out.push(start - 60 * 60000);
+  }
+  // "Keep nagging me": every hour from N hours before until it starts (timed entries only).
+  const nag = +e.nag;
+  if (e.time && (nag === 3 || nag === 6 || nag === 12)) for (let h = nag; h >= 1; h--) out.push(start - h * 3600000);
+  return [...new Set(out)].sort((a, b) => a - b).map((due) => ({ due }));
+}
+// Kept for older callers and tests: the first reminder time, or null.
+function reminderTime(e) { const t = reminderTimes(e); return t.length ? t[0].due : null; }
+function untilText(ms) {
+  const m = Math.round(ms / 60000);
+  if (m <= 1) return 'starting now';
+  if (m < 60) return 'in ' + m + ' minutes';
+  const h = Math.round(m / 60);
+  if (h < 24) return 'in ' + h + (h === 1 ? ' hour' : ' hours');
+  const d = Math.round(h / 24);
+  return 'in ' + d + (d === 1 ? ' day' : ' days');
+}
+function reminderText(e, now, due) {
+  let when = niceDay(startDayOf(e), now) + (e.time ? ' at ' + e.time : '');
   if (e.end && e.end !== e.start) when += ' (until ' + niceDay(e.end, now).replace(/^Today$/, 'today').replace(/^Tomorrow$/, 'tomorrow') + ')';
+  if (e.time && due) when += ' · ' + untilText(startEpoch(e) - Math.max(due, now));   // time left when it's actually sent
   const whose = e.who === 'both' ? 'Mutual plan' : 'Reminder';
   return { title: whose + ': ' + e.title, body: when + (e.note ? ' · ' + e.note : '') };
 }
@@ -142,18 +198,29 @@ async function main() {
   const entries = [];
   (await db.collection('entries').get()).forEach((d) => entries.push({ id: d.id, ...d.data() }));
   let sent = 0;
-  for (const e of entries) {
-    const due = reminderTime(e);
-    if (due === null || due > now || due < now - LOOKBACK_MIN * 60000) continue;
+  const upto = addDays(localDate(now), 9);   // far enough ahead for "1 week before"
+  for (const base of entries) {
+   // A repeating entry reminds on every date, even if an earlier one wasn't ticked.
+   for (const day of (base.kind === 'date' && base.start && !base.done ? occurrences(base, upto) : [base.start])) {
+    const e = day === base.start ? base : Object.assign({}, base, { start: day, end: base.end ? addDays(day, Math.round((Date.parse(base.end) - Date.parse(base.start)) / 864e5)) : undefined });
+    // Reminders now due (and not more than 3 hours late).
+    const dueNow = reminderTimes(e).filter((r) => r.due <= now && r.due >= now - LOOKBACK_MIN * 60000);
+    if (!dueNow.length) continue;
     for (const who of recipients(e, entries)) {
-      const key = e.id + '_' + who + '_' + due;
-      const ref = db.collection('sent').doc(key);
-      if ((await ref.get()).exists) continue;
-      const t = reminderText(e, now);
+      const pending = [];
+      for (const r of dueNow) {
+        const ref = db.collection('sent').doc(e.id + '_' + who + '_' + r.due);
+        if (!(await ref.get()).exists) pending.push({ r, ref });
+      }
+      if (!pending.length) continue;
+      // If several have piled up (the sender was slow), send only the latest and mark the rest done.
+      const last = pending[pending.length - 1];
+      const t = reminderText(e, now, last.r.due);
       await sendTo(db, tokensByWho, who, { title: t.title, body: t.body, e: e.id, tag: 'r-' + e.id });
-      await ref.set({ at: now, entry: e.id, who });
+      for (const p of pending) await p.ref.set({ at: now, entry: e.id, who });
       sent++;
     }
+   }
   }
   console.log('Reminders sent:', sent);
 
@@ -162,7 +229,7 @@ async function main() {
   await Promise.all(old.docs.map((d) => d.ref.delete()));
 }
 
-module.exports = { reminderTime, reminderText, localToEpoch, recipients };
+module.exports = { reminderTime, reminderTimes, reminderText, localToEpoch, recipients, occurrences, addMonthsClamp };
 
 if (require.main === module) {
   main().then(() => process.exit(0)).catch((err) => { console.error(err); process.exit(1); });

@@ -83,7 +83,52 @@ function removeComment(id,c){
 // Every change worth knowing about drops a short message in the "outbox".
 // A script on GitHub (notify/send.js) collects them every 10 minutes and pushes them to the other phone.
 function other(){return me==='john'?'mary':'john';}
-function desc(e){return e.title+(e.kind==='date'&&e.start?', '+shortDate(e.start)+(e.time?' '+e.time:''):'');}
+function desc(e){return e.title+(e.kind==='date'&&e.start?', '+shortDate(e.start)+(e.time?' '+e.time:''):'')+(e.repeat&&REP[e.repeat]?' ('+REP[e.repeat].toLowerCase()+')':'');}
+
+/* ---------- repeating entries ---------- */
+// One entry that shows its next date. Ticking it done moves it on to the following date
+// (skipping any that were missed); on the last date (Ends on) it's done for good.
+var REP={day:'Every day',week:'Every week','2week':'Every 2 weeks',month:'Every month',year:'Every year'};
+function addMonthsClamp(d,k){
+  var a=d.split('-').map(Number), m=a[1]-1+k, y=a[0]+Math.floor(m/12); m=((m%12)+12)%12;
+  var dim=new Date(y,m+1,0).getDate();
+  return y+'-'+p2(m+1)+'-'+p2(Math.min(a[2],dim));
+}
+function occ(anchor,rep,k){
+  if(rep==='day')return addDays(anchor,k);
+  if(rep==='week')return addDays(anchor,7*k);
+  if(rep==='2week')return addDays(anchor,14*k);
+  if(rep==='month')return addMonthsClamp(anchor,k);
+  if(rep==='year')return addMonthsClamp(anchor,12*k);
+  return null;
+}
+// The first repeat date strictly after d.
+function occAfter(e,d){
+  var a=e.rAnchor||e.start, r=e.repeat; if(!REP[r])return null;
+  var step={day:1,week:7,'2week':14}[r], k;
+  if(step)k=Math.max(0,Math.floor(Math.round((parse(d)-parse(a))/864e5)/step));
+  else{var da=d.split('-').map(Number),aa=a.split('-').map(Number);k=Math.max(0,(da[0]-aa[0])*12+(da[1]-aa[1]));if(r==='year')k=Math.floor(k/12);k=Math.max(0,k-1);}
+  var n=occ(a,r,k),g=0; while(n<=d&&g++<60){k++;n=occ(a,r,k);}
+  return n;
+}
+// Where a tick moves it to: the next date, or the first one from today if dates were missed. null = finished.
+function nextOcc(e){
+  var n=occAfter(e,e.start);
+  if(n&&n<today)n=occAfter(e,addDays(today,-1));
+  if(!n||(e.repeatUntil&&n>e.repeatUntil))return null;
+  return n;
+}
+function repLine(e){
+  if(!REP[e.repeat])return '';
+  var bits=['↻ '+REP[e.repeat]];
+  if(e.repeatUntil)bits.push('until '+shortDate(e.repeatUntil));
+  if(e.doneCount)bits.push('done '+e.doneCount+(e.doneCount===1?' time':' times'));
+  if(e.lastDone)bits.push('last '+shortDate(e.lastDone));
+  var undo=e.lastDone&&e.lastDoneAt&&Date.now()-e.lastDoneAt<10*60000&&canTick(e)&&!e.done;
+  var stop=!e.done&&canEdit(e);
+  return '<span class="rep">'+esc(bits.join(' · '))+(undo?' <button type="button" class="linkbtn" data-undorep="'+esc(e.id)+'">Undo</button>':'')+
+    (stop?' <button type="button" class="linkbtn" data-stoprep="'+esc(e.id)+'" aria-label="Stop '+esc(e.title)+' repeating">Stop repeating</button>':'')+'</span>';
+}
 function tell(to,title,body,id){
   if(!me||!to||to===me)return;
   setDoc(doc(db,'outbox',newId()),{from:me,to:to,title:title,body:body||'',e:id||'',at:Date.now()}).catch(function(){});
@@ -291,7 +336,8 @@ function otherName(o){return o.who==='both'?'mutual plan':WHO[o.who];}
 function shortDate(s){var d=parse(s);return WD[d.getDay()]+' '+d.getDate()+' '+MON[d.getMonth()].slice(0,3);}
 function ppWas(p){return p&&p.from?shortDate(p.from)+(p.fromTime?' '+p.fromTime:''):'';}
 function chips(e){
-  var out='';
+  var out=repLine(e);
+  if(e.nag&&e.time&&!e.done)out+='<span class="chip nag">🔔 Hourly from '+e.nag+'h before</span>';
   if(e.postponed&&!e.done&&(e.postponed.by==='john'||e.postponed.by==='mary')){
     var pp=e.postponed, waiting=e.who==='both'?awaitingOk(e):(!!e.ask&&!e.ok&&!e.dispute);
     out+='<span class="chip'+(waiting?' amber':'')+'">Postponed by '+WHO[pp.by]+(pp.from?' (was '+esc(ppWas(pp))+')':'')+
@@ -420,7 +466,8 @@ function row(e){
     (isD?whenCell(e):'')+
     '<div class="what"><span class="title">'+esc(e.title)+(isLate(e)?' <span class="wave" role="img" aria-label="Overdue">👋</span>':'')+(isNew(e)?' <span class="new">NEW</span>':'')+'</span><span class="meta">'+chips(e)+'</span>'+flagSw(e)+mutSw(e)+resolveBtns(e)+comments(e)+'</div>'+
     (ok?'<div class="acts"><button type="button" class="edit" data-edit="'+esc(e.id)+'" aria-label="Edit '+esc(e.title)+'">Edit</button>'+
-      (isD&&!e.done?'<button type="button" class="edit" data-pp="'+esc(e.id)+'" aria-label="Postpone '+esc(e.title)+'">Postpone</button>':'')+'<button type="button" class="edit del" data-del="'+esc(e.id)+'" aria-label="Delete '+esc(e.title)+'">Delete</button></div>':'<span></span>')+'</li>';
+      (isD&&!e.done?'<button type="button" class="edit" data-pp="'+esc(e.id)+'" aria-label="Postpone '+esc(e.title)+'">Postpone</button>':'')+
+      '<button type="button" class="edit del" data-del="'+esc(e.id)+'" aria-label="Delete '+esc(e.title)+'">Delete</button></div>':'<span></span>')+'</li>';
 }
 function section(title,items,inner){
   var left=items.filter(function(e){return !e.done;}).length;
@@ -510,6 +557,15 @@ function renderMonths(){
       if(ranged){m.span=true;if(s===e.start)m.rs=true;if(s===end)m.re=true;m.sw=m.sw&&m.sw!==e.who?'x':e.who;}
       else{var dt=m.dots[e.who]||(m.dots[e.who]={n:0,undone:0});dt.n++;if(!e.done)dt.undone++;}
       s=addDays(s,1);
+    }
+  });
+  dated().forEach(function(e){
+    if(!REP[e.repeat]||e.done||e.end)return;
+    var n=occAfter(e,e.start),lim=addDays(today,56),g=0;
+    while(n&&n<=lim&&(!e.repeatUntil||n<=e.repeatUntil)&&g++<60){
+      var m=map[n]||(map[n]={n:0,span:false,rs:false,re:false,sw:'',dots:{}});
+      var dt=m.dots[e.who]||(m.dots[e.who]={n:0,undone:0});dt.n++;dt.undone++;m.n++;
+      n=occAfter(e,n);
     }
   });
   if(showCl())CL.pairs.forEach(function(p){
@@ -674,6 +730,9 @@ function openForm(entry,presetDate){
   editingId=entry?entry.id:null; formOpen=true;
   var k=entry?(entry.kind==='date'&&entry.end&&entry.end!==entry.start?'range':entry.kind):'date';
   function opt(v,l){return '<option value="'+v+'"'+(k===v?' selected':'')+'>'+l+'</option>';}
+  // Reminders: new entries start on Automatic (1 hour before if timed, otherwise 8am on the day).
+  var remSet=entry?remCodes(entry):[];
+  remAuto=!entry;
   var onDay='';
   if(!entry&&presetDate){
     var hit=allDated().filter(function(x){return x.start<=presetDate&&lastDay(x)>=presetDate;});
@@ -695,10 +754,21 @@ function openForm(entry,presetDate){
     '<div class="pair" id="f-times"><div class="field"><label for="f-time">Start time (optional)</label><input id="f-time" type="time" value="'+esc(entry&&entry.time?entry.time:'')+'"></div>'+
       '<div class="field"><label for="f-time-end">End time (optional)</label><input id="f-time-end" type="time" value="'+esc(entry&&entry.timeEnd?entry.timeEnd:'')+'"></div></div>'+
     '<div class="field" id="f-span-w"><label for="f-span">Runs past midnight</label><select id="f-span"><option value="next"'+(entry&&entry.span==='prev'?'':' selected')+'>Starts on this date, ends next day</option><option value="prev"'+(entry&&entry.span==='prev'?' selected':'')+'>Ends on this date, starts day before</option></select></div>'+
-    '<div class="field" id="f-remind-w"><label for="f-remind">Remind me</label><select id="f-remind">'+
-      [['','Automatic (1 hour before if it has a time, otherwise 8am on the day)'],['none','No reminder'],['at','At the start time'],['15','15 minutes before'],['60','1 hour before'],['morning','8am on the day'],['daybefore','6pm the day before']].map(function(o){
-        return '<option value="'+o[0]+'"'+(((entry&&entry.remind)||'')===o[0]?' selected':'')+'>'+o[1]+'</option>';
+    '<fieldset class="field rems" id="f-remind-w"><legend>Remind me</legend>'+
+      REMS.map(function(o){
+        return '<label class="remopt'+(o[2]?' needtime':'')+'"><input type="checkbox" name="rem" value="'+o[0]+'"'+(remSet.indexOf(o[0])>=0?' checked':'')+'> '+o[1]+'</label>';
+      }).join('')+
+      '<span class="fhint" id="f-rem-hint">Untick them all for no reminder.</span>'+
+      '<div class="field nagw" id="f-nag-w"><label for="f-nag">Keep nagging me</label><select id="f-nag">'+
+        [['','Off'],['3','Every hour from 3 hours before'],['6','Every hour from 6 hours before'],['12','Every hour from 12 hours before']].map(function(o){
+          return '<option value="'+o[0]+'"'+(String((entry&&entry.nag)||'')===o[0]?' selected':'')+'>'+o[1]+'</option>';
+        }).join('')+'</select><span class="fhint">Stops as soon as it’s ticked done.</span></div>'+
+    '</fieldset>'+
+    '<div class="field" id="f-rep-w"><label for="f-rep">Repeats</label><select id="f-rep">'+
+      [['','Never'],['day','Every day'],['week','Every week'],['2week','Every 2 weeks'],['month','Every month'],['year','Every year']].map(function(o){
+        return '<option value="'+o[0]+'"'+(((entry&&entry.repeat)||'')===o[0]?' selected':'')+'>'+o[1]+'</option>';
       }).join('')+'</select></div>'+
+    '<div class="field" id="f-until-w"><label for="f-until">Ends on (optional)</label><input id="f-until" type="date" value="'+esc(entry&&entry.repeatUntil?entry.repeatUntil:'')+'"></div>'+
     '<div class="field"><label for="f-note">Note (optional)</label><input id="f-note" type="text" maxlength="80" autocomplete="off" value="'+esc(entry&&entry.note?entry.note:'')+'"></div>'+
     '<p class="err" id="f-err" role="alert"></p>'+
     '<div class="actions"><button type="submit" class="btn primary">'+(entry?'Save changes':'Add to calendar')+'</button>'+
@@ -717,8 +787,38 @@ function syncKind(){
   $('f-span-w').hidden=!(k==='date'&&st&&et&&et<=st);
   $('f-by-w').hidden=$('f-who').value!=='both';
   $('f-remind-w').hidden=!isD;
+  syncRems();
+  $('f-rep-w').hidden=!isD;
+  $('f-until-w').hidden=!isD||!$('f-rep').value;
+  $('f-until').min=$('f-start').value||'';
   $('f-dates').className='pair'+(k==='range'?'':' one');
   $('f-start-l').textContent=k==='range'?'From':'Date';
+  syncEnd();
+}
+// "Over several days": the To date can't be before From, and starts on the From date,
+// so its calendar pop-up opens on the right month instead of this month.
+var REMS=[['week','1 week before (8am)',0],['daybefore','The day before (6pm)',0],['morning','8am on the day',0],['60','1 hour before',1],['15','15 minutes before',1],['at','At the start time',1]];
+var remAuto=false;
+function remCodes(e){
+  if(Array.isArray(e.reminds))return e.reminds.slice();
+  if(e.remind==='none')return [];
+  if(e.remind)return [e.remind];
+  return [e.time?'60':'morning'];
+}
+// Times-based choices (and nagging) only make sense with a start time.
+function syncRems(){
+  var w=$('f-remind-w'); if(!w)return;
+  var timed=!!$('f-time').value&&$('f-kind').value==='date';
+  if(remAuto){ // untouched new entry: keep the Automatic pick in step with the time
+    w.querySelectorAll('input[name=rem]').forEach(function(c){c.checked=c.value===(timed?'60':'morning');});
+  }
+  w.querySelectorAll('.remopt.needtime').forEach(function(l){l.hidden=!timed;});
+  $('f-nag-w').hidden=!timed;
+}
+function syncEnd(){
+  var st=$('f-start'), en=$('f-end'); if(!st||!en)return;
+  en.min=st.value||'';
+  if(st.value&&$('f-kind').value==='range'&&(!en.value||en.value<st.value))en.value=st.value;
 }
 /* ---------- postpone ---------- */
 // Only on your own entries (or mutual plans you made). Moves it to a new date, or to "No date yet",
@@ -767,10 +867,11 @@ function submitForm(){
   else if((k==='date'||k==='range')&&!start)err='Pick a date, or change When to "No date yet".';
   else if(k==='range'&&!end)err='Pick the last day too.';
   else if(k==='range'&&end<start)err='The last day is before the first day.';
+  else if((k==='date'||k==='range')&&$('f-rep').value&&$('f-until').value&&$('f-until').value<start)err='“Ends on” is before the first date.';
   else if(te&&!tm)err='Add a start time, or clear the end time.';
   if(err){$('f-err').textContent=err;return;}
   var e=editingId?byId(editingId):null, isNewEntry=!e;
-  function content(x){return [x.title,x.kind,x.who,x.start,x.end,x.time,x.timeEnd,x.span,x.note].map(function(v){return v||'';}).join('|');}
+  function content(x){return [x.title,x.kind,x.who,x.start,x.end,x.time,x.timeEnd,x.span,x.note,x.repeat,x.repeatUntil].map(function(v){return v||'';}).join('|');}
   var before=e?content(e):'', prevWho=e?e.who:'', prevFlag=!!(e&&(e.ok||e.dispute||e.ask));
   if(!e){e={id:newId(),done:false,at:Date.now()};state.entries.push(e);}
   e.title=title; e.kind=k==='range'?'date':k;
@@ -787,7 +888,19 @@ function submitForm(){
   if(tm&&te&&te<=tm&&$('f-span').value==='prev')e.span='prev';
   if(e.kind==='date'){e.start=start;if(k==='range'&&end!==start)e.end=end;}
   if(note)e.note=note;
-  var rm=$('f-remind').value; if(rm&&e.kind==='date')e.remind=rm;else delete e.remind;
+  delete e.remind;
+  if(e.kind==='date'){
+    var timedNow=!!e.time;
+    e.reminds=[].slice.call(document.querySelectorAll('#f-remind-w input[name=rem]:checked')).map(function(c){return c.value;})
+      .filter(function(v){return timedNow||['60','15','at'].indexOf(v)<0;});
+    var ng=$('f-nag').value; if(ng&&timedNow)e.nag=+ng;else delete e.nag;
+  }else{delete e.reminds;delete e.nag;}
+  var rp=$('f-rep').value, ru=$('f-until').value;
+  if(rp&&e.kind==='date'){
+    // The repeat pattern counts from the date it's set on (or re-dated to).
+    if(e.repeat!==rp||!e.rAnchor||isNewEntry||content(e)!==before)e.rAnchor=e.start;
+    e.repeat=rp; if(ru)e.repeatUntil=ru;else delete e.repeatUntil;
+  }else{delete e.repeat;delete e.repeatUntil;delete e.rAnchor;}
   var changedNow=!isNewEntry&&content(e)!==before, N=WHO[me]||'';
   if(isNewEntry)tell(other(),e.who==='both'?N+' added a mutual plan':N+' added an entry',desc(e)+(e.who==='both'?' (needs your OK)':''),e.id);
   else if(e.who==='both'&&prevWho!=='both')tell(other(),N+' made a plan mutual',desc(e)+' (needs your OK)',e.id);
@@ -835,14 +948,26 @@ document.addEventListener('change',function(ev){
   }else if(t.dataset&&t.dataset.tick){
     var e=byId(t.dataset.tick); if(!e)return;
     if(!canTick(e)){t.checked=!!e.done;return;}
+    if(t.checked&&REP[e.repeat]&&e.kind==='date'&&e.start){
+      var nx=nextOcc(e);
+      if(nx){
+        var len=e.end?dayGap(e.start,e.end):0, was=e.start;
+        e.lastDone=was; e.lastDoneAt=Date.now(); e.doneCount=(e.doneCount||0)+1;
+        e.start=nx; if(len>0)e.end=addDays(nx,len);
+        delete e.postponed;
+        save(e); renderAll(); reveal(e.id);
+        note('Done for '+shortDate(was)+'. Next: '+shortDate(nx));
+        return;
+      }
+    }
     e.done=t.checked; if(e.done)e.doneAt=Date.now();else delete e.doneAt;
     justDone=e.done?e.id:null; setTimeout(function(){justDone=null;},700);
     if(e.who==='both')tell(other(),WHO[me]+(e.done?' ticked off a mutual plan':' unticked a mutual plan'),desc(e),e.id);
     save(e); renderAll();
     var again=$('c-'+e.id); if(again)again.focus({preventScroll:true});
-  }else if(t.id==='f-kind'||t.id==='f-who'||t.id==='f-time'||t.id==='f-time-end')syncKind();
+  }else if(t.id==='f-kind'||t.id==='f-who'||t.id==='f-time'||t.id==='f-time-end'||t.id==='f-rep')syncKind();
 });
-document.addEventListener('change',function(ev){if(ev.target.id==='pp-tbd'){var off=ev.target.checked;$('pp-date').disabled=off;$('pp-time').disabled=off;$('pp-err').textContent='';}});
+document.addEventListener('change',function(ev){if(ev.target.name==='rem')remAuto=false;if(ev.target.id==='f-time'||ev.target.id==='f-kind')syncRems();if(ev.target.id==='f-start'){syncEnd();var fu=$('f-until');if(fu)fu.min=ev.target.value||'';}if(ev.target.id==='pp-tbd'){var off=ev.target.checked;$('pp-date').disabled=off;$('pp-time').disabled=off;$('pp-err').textContent='';}});
 document.addEventListener('input',function(ev){if(ev.target.id&&ev.target.id.indexOf('cm-')===0)cmtDraft=ev.target.value;});
 document.addEventListener('submit',function(ev){
   ev.preventDefault();
@@ -952,6 +1077,20 @@ document.addEventListener('click',function(ev){
     var lv=$('lists'); if(lv){lv.classList.remove('fade');void lv.offsetWidth;lv.classList.add('fade');lv.scrollIntoView({block:'start',behavior:glide()});}
   }
   else if(t.dataset.go){reveal(t.dataset.go);}
+  else if(t.dataset.stoprep){
+    var sr=byId(t.dataset.stoprep); if(!sr||!canEdit(sr))return;
+    delete sr.repeat; delete sr.repeatUntil; delete sr.rAnchor;
+    if(sr.who==='both'){delete sr.ok;tell(other(),WHO[me]+' stopped a mutual plan repeating',desc(sr)+' (needs your OK)',sr.id);}
+    save(sr); renderAll(); note('“'+sr.title+'” no longer repeats. This one stays on '+shortDate(sr.start)+'.');
+  }
+  else if(t.dataset.undorep){
+    var ur=byId(t.dataset.undorep); if(!ur||!ur.lastDone||!canTick(ur))return;
+    var ul=ur.end?dayGap(ur.start,ur.end):0;
+    ur.start=ur.lastDone; if(ul>0)ur.end=addDays(ur.start,ul);
+    ur.doneCount=Math.max(0,(ur.doneCount||1)-1); if(!ur.doneCount)delete ur.doneCount;
+    delete ur.lastDone; delete ur.lastDoneAt;
+    save(ur); renderAll(); reveal(ur.id); note('Undone: back to '+shortDate(ur.start));
+  }
   else if(t.dataset.pp){var pe=byId(t.dataset.pp);if(pe&&canEdit(pe))openPostpone(pe);}
   else if(t.dataset.edit){var e=byId(t.dataset.edit);if(e&&canEdit(e))openForm(e,null);}
   else if(t.dataset.day){openForm(null,t.dataset.day);}
