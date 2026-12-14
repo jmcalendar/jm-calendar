@@ -730,9 +730,9 @@ function openForm(entry,presetDate){
   editingId=entry?entry.id:null; formOpen=true;
   var k=entry?(entry.kind==='date'&&entry.end&&entry.end!==entry.start?'range':entry.kind):'date';
   function opt(v,l){return '<option value="'+v+'"'+(k===v?' selected':'')+'>'+l+'</option>';}
-  // Reminders: new entries start on Automatic (1 hour before if timed, otherwise 8am on the day).
+  // Reminders: new entries start with none ticked (no reminder). Existing entries show what they have.
   var remSet=entry?remCodes(entry):[];
-  remAuto=!entry;
+  remAuto=false;
   var onDay='';
   if(!entry&&presetDate){
     var hit=allDated().filter(function(x){return x.start<=presetDate&&lastDay(x)>=presetDate;});
@@ -758,7 +758,7 @@ function openForm(entry,presetDate){
       REMS.map(function(o){
         return '<label class="remopt'+(o[2]?' needtime':'')+'"><input type="checkbox" name="rem" value="'+o[0]+'"'+(remSet.indexOf(o[0])>=0?' checked':'')+'> '+o[1]+'</label>';
       }).join('')+
-      '<span class="fhint" id="f-rem-hint">Untick them all for no reminder.</span>'+
+      '<span class="fhint" id="f-rem-hint">None ticked = no reminder.</span>'+
       '<div class="field nagw" id="f-nag-w"><label for="f-nag">Keep nagging me</label><select id="f-nag">'+
         [['','Off'],['3','Every hour from 3 hours before'],['6','Every hour from 6 hours before'],['12','Every hour from 12 hours before']].map(function(o){
           return '<option value="'+o[0]+'"'+(String((entry&&entry.nag)||'')===o[0]?' selected':'')+'>'+o[1]+'</option>';
