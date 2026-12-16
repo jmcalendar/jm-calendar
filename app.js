@@ -834,6 +834,33 @@ function syncRems(){
   }
   w.querySelectorAll('.remopt.needtime').forEach(function(l){l.hidden=!timed;});
   $('f-nag-w').hidden=!timed;
+  // Grey out any reminder the hourly nag already covers (same minute), and give it back if the nag goes.
+  var cov=timed?nagCovered($('f-start').value,$('f-time').value,+$('f-nag').value):[];
+  w.querySelectorAll('input[name=rem]').forEach(function(c){
+    var lab=c.closest('.remopt'), on=cov.indexOf(c.value)>=0;
+    if(on&&!c.disabled){c.dataset.was=c.checked?'1':'0';c.checked=false;c.disabled=true;lab.classList.add('covered');
+      var n=document.createElement('span');n.className='covnote';n.textContent='covered by the hourly nag';lab.appendChild(n);}
+    else if(!on&&c.disabled){c.disabled=false;c.checked=c.dataset.was==='1';lab.classList.remove('covered');var cn=lab.querySelector('.covnote');if(cn)cn.remove();}
+  });
+}
+// Which reminder choices land on the same minute as one of the nag's hourly buzzes.
+function remDueLocal(code,date,time){
+  if(!date)return null;
+  var a=date.split('-').map(Number), t=(time||'08:00').split(':').map(Number);
+  var start=new Date(a[0],a[1]-1,a[2],t[0],t[1]).getTime();
+  if(code==='week')return new Date(a[0],a[1]-1,a[2]-7,8,0).getTime();
+  if(code==='daybefore')return new Date(a[0],a[1]-1,a[2]-1,18,0).getTime();
+  if(code==='morning')return new Date(a[0],a[1]-1,a[2],8,0).getTime();
+  if(code==='60')return start-3600000;
+  if(code==='15')return start-900000;
+  if(code==='at')return start;
+  return null;
+}
+function nagCovered(date,time,nag){
+  if(!date||!time||!(nag===3||nag===6||nag===12))return [];
+  var a=date.split('-').map(Number), t=time.split(':').map(Number), start=new Date(a[0],a[1]-1,a[2],t[0],t[1]).getTime(), marks=[];
+  for(var h=1;h<=nag;h++)marks.push(start-h*3600000);
+  return REMS.map(function(o){return o[0];}).filter(function(c){return marks.indexOf(remDueLocal(c,date,time))>=0;});
 }
 // Light line on the entry: what reminders you'll get (your own entries and mutual plans).
 var REMSHORT={week:'1 week before',daybefore:'day before, 6pm',morning:'8am on the day','60':'1 hour before','15':'15 min before',at:'at the start time'};
@@ -842,7 +869,11 @@ function remLine(e){
   var timed=!!e.time, list=remCodes(e).filter(function(c){return REMSHORT[c]&&(timed||['60','15','at'].indexOf(c)<0);})
     .sort(function(a,b){return REMS.findIndex(function(o){return o[0]===a;})-REMS.findIndex(function(o){return o[0]===b;});})
     .map(function(c){return REMSHORT[c];});
-  if(timed&&(+e.nag===3||+e.nag===6||+e.nag===12))list.push('hourly from '+e.nag+'h before');
+  if(timed&&(+e.nag===3||+e.nag===6||+e.nag===12)){
+    var cv=nagCovered(e.start,e.time,+e.nag).map(function(c){return REMSHORT[c];});
+    list=list.filter(function(x){return cv.indexOf(x)<0;});
+    list.push('hourly from '+e.nag+'h before');
+  }
   return '<span class="remline">'+(list.length?'🔔 '+esc(list.join(' · ')):'No reminder set')+'</span>';
 }
 function syncEnd(){
@@ -921,7 +952,8 @@ function submitForm(){
   delete e.remind;
   if(e.kind==='date'){
     var timedNow=!!e.time;
-    e.reminds=[].slice.call(document.querySelectorAll('#f-remind-w input[name=rem]:checked')).map(function(c){return c.value;})
+    // Greyed-out (covered by the nag) choices are kept, so they come back if the nag is switched off later.
+    e.reminds=[].slice.call(document.querySelectorAll('#f-remind-w input[name=rem]')).filter(function(c){return c.checked||(c.disabled&&c.dataset.was==='1');}).map(function(c){return c.value;})
       .filter(function(v){return timedNow||['60','15','at'].indexOf(v)<0;});
     var ng=$('f-nag').value; if(ng&&timedNow)e.nag=+ng;else delete e.nag;
   }else{delete e.reminds;delete e.nag;}
@@ -997,7 +1029,7 @@ document.addEventListener('change',function(ev){
     var again=$('c-'+e.id); if(again)again.focus({preventScroll:true});
   }else if(t.id==='f-kind'||t.id==='f-who'||t.id==='f-time'||t.id==='f-time-end'||t.id==='f-rep')syncKind();
 });
-document.addEventListener('change',function(ev){if(ev.target.name==='rem')remAuto=false;if(ev.target.id==='f-time'||ev.target.id==='f-kind')syncRems();if(ev.target.id==='f-start'){syncEnd();var fu=$('f-until');if(fu)fu.min=ev.target.value||'';}if(ev.target.id==='pp-tbd'){var off=ev.target.checked;$('pp-date').disabled=off;$('pp-time').disabled=off;$('pp-err').textContent='';}});
+document.addEventListener('change',function(ev){if(ev.target.name==='rem')remAuto=false;if(ev.target.id==='f-time'||ev.target.id==='f-kind'||ev.target.id==='f-nag'||ev.target.id==='f-start')syncRems();if(ev.target.id==='f-start'){syncEnd();var fu=$('f-until');if(fu)fu.min=ev.target.value||'';}if(ev.target.id==='pp-tbd'){var off=ev.target.checked;$('pp-date').disabled=off;$('pp-time').disabled=off;$('pp-err').textContent='';}});
 document.addEventListener('input',function(ev){if(ev.target.id&&ev.target.id.indexOf('cm-')===0)cmtDraft=ev.target.value;});
 document.addEventListener('submit',function(ev){
   ev.preventDefault();
