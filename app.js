@@ -357,8 +357,7 @@ function otherName(o){return o.who==='both'?'mutual plan':WHO[o.who];}
 function shortDate(s){var d=parse(s);return WD[d.getDay()]+' '+d.getDate()+' '+MON[d.getMonth()].slice(0,3);}
 function ppWas(p){return p&&p.from?shortDate(p.from)+(p.fromTime?' '+p.fromTime:''):'';}
 function chips(e){
-  var out=repLine(e);
-  if(e.nag&&e.time&&!e.done)out+='<span class="chip nag">🔔 Hourly from '+e.nag+'h before</span>';
+  var out='';
   if(e.postponed&&!e.done&&(e.postponed.by==='john'||e.postponed.by==='mary')){
     var pp=e.postponed, waiting=e.who==='both'?awaitingOk(e):(!!e.ask&&!e.ok&&!e.dispute);
     out+='<span class="chip'+(waiting?' amber':'')+'">Postponed by '+WHO[pp.by]+(pp.from?' (was '+esc(ppWas(pp))+')':'')+
@@ -485,7 +484,7 @@ function row(e){
       // DONE! pill under the tick box, on your own entries and mutual plans only.
       (me&&(e.who===me||e.who==='both')?(e.done?'<span class="donebadge'+(justDone===e.id?' pop':'')+'" aria-hidden="true">DONE!</span>':'<span class="donehint" aria-hidden="true">Done?</span>'):'')+'</label>'+
     (isD?whenCell(e):'')+
-    '<div class="what"><span class="title">'+esc(e.title)+(isLate(e)?' <span class="wave" role="img" aria-label="Overdue">👋</span>':'')+(isNew(e)?' <span class="new">NEW</span>':'')+'</span><span class="meta">'+chips(e)+'</span>'+flagSw(e)+mutSw(e)+resolveBtns(e)+comments(e)+'</div>'+
+    '<div class="what"><span class="title">'+esc(e.title)+(isLate(e)?' <span class="wave" role="img" aria-label="Overdue">👋</span>':'')+(isNew(e)?' <span class="new">NEW</span>':'')+'</span><span class="meta">'+chips(e)+'</span>'+repLine(e)+remLine(e)+flagSw(e)+mutSw(e)+resolveBtns(e)+comments(e)+'</div>'+
     (ok?'<div class="acts"><button type="button" class="edit" data-edit="'+esc(e.id)+'" aria-label="Edit '+esc(e.title)+'">Edit</button>'+
       (isD&&!e.done?'<button type="button" class="edit" data-pp="'+esc(e.id)+'" aria-label="Postpone '+esc(e.title)+'">Postpone</button>':'')+
       '<button type="button" class="edit del" data-del="'+esc(e.id)+'" aria-label="Delete '+esc(e.title)+'">Delete</button></div>':'<span></span>')+'</li>';
@@ -835,6 +834,16 @@ function syncRems(){
   }
   w.querySelectorAll('.remopt.needtime').forEach(function(l){l.hidden=!timed;});
   $('f-nag-w').hidden=!timed;
+}
+// Light line on the entry: what reminders you'll get (your own entries and mutual plans).
+var REMSHORT={week:'1 week before',daybefore:'day before, 6pm',morning:'8am on the day','60':'1 hour before','15':'15 min before',at:'at the start time'};
+function remLine(e){
+  if(!me||e.kind!=='date'||!e.start||e.done||(e.who!==me&&e.who!=='both'))return '';
+  var timed=!!e.time, list=remCodes(e).filter(function(c){return REMSHORT[c]&&(timed||['60','15','at'].indexOf(c)<0);})
+    .sort(function(a,b){return REMS.findIndex(function(o){return o[0]===a;})-REMS.findIndex(function(o){return o[0]===b;});})
+    .map(function(c){return REMSHORT[c];});
+  if(timed&&(+e.nag===3||+e.nag===6||+e.nag===12))list.push('hourly from '+e.nag+'h before');
+  return '<span class="remline">'+(list.length?'🔔 '+esc(list.join(' · ')):'No reminder set')+'</span>';
 }
 function syncEnd(){
   var st=$('f-start'), en=$('f-end'); if(!st||!en)return;

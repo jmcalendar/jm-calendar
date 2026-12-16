@@ -276,3 +276,4 @@ form.entry h2{margin:0;font-family:var(--display);font-weight:500;font-size:24px
 .rems .remopt input{width:22px;height:22px;accent-color:var(--accent);flex:none}
 .nagw{margin-top:10px}
 .chip.nag{background:transparent;border:1px solid var(--brass);color:var(--brass)}
+.remline{display:block;flex-basis:100%;font-size:12px;line-height:1.45;color:var(--muted);opacity:.85}
