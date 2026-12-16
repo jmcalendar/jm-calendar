@@ -93,7 +93,10 @@ function retireWeekend(){
   if(!me)return;
   var d=parse(today).getDay(), sat=addDays(today,(6-d+7)%7);
   state.entries.forEach(function(e){
-    if(e.kind!=='weekly'||retiring[e.id]||!canEdit(e))return;
+    if(retiring[e.id]||!canEdit(e))return;
+    // "As soon as possible" retired too: those become "No date yet".
+    if(e.kind==='asap'){retiring[e.id]=true;e.kind='tbc';save(e);return;}
+    if(e.kind!=='weekly')return;
     retiring[e.id]=true;
     if(e.done&&e.doneAt){e.lastDone=iso(new Date(e.doneAt));e.doneCount=1;}
     e.kind='date'; e.start=sat; e.repeat='week'; e.rAnchor=sat; e.reminds=[];
@@ -728,7 +731,7 @@ function renderLists(){
   var olderBtn=oldN||showOld?'<p class="older"><button type="button" class="linkbtn" id="old-btn">'+(showOld?'Hide older completed entries':'Show '+oldN+' older completed '+(oldN===1?'entry':'entries')+' (done over 30 days ago)')+'</button></p>':'';
   $('lists').innerHTML=importBox()+odh+cl+section('On the calendar',ds,inner)+
     (wk.length?section('Every weekend',wk,plainRows(wk)):'')+   // retired: only shows leftovers not yet converted
-    section('As soon as possible',as,plainRows(as))+
+    (as.length?section('As soon as possible',as,plainRows(as)):'')+   // retired: only shows leftovers not yet converted
     section('No date yet',tb,plainRows(tb))+olderBtn;
 }
 function renderAll(){
@@ -766,7 +769,7 @@ function openForm(entry,presetDate){
     '<div class="field" id="f-by-w"><label for="f-by">Entered by</label><select id="f-by">'+
       ['john','mary'].filter(function(w){var keep=entry&&entry.by?entry.by:me;return !keep||w===keep;}).map(function(w){var cur=entry&&entry.by?entry.by:(me||(view==='mary'?'mary':'john'));return '<option value="'+w+'"'+(cur===w?' selected':'')+'>'+WHO[w]+'</option>';}).join('')+'</select></div>'+
     '<div class="field"><label for="f-kind">When</label><select id="f-kind">'+
-      opt('date','On a date')+opt('range','Over several days')+opt('asap','As soon as possible')+opt('tbc','No date yet')+'</select></div>'+
+      opt('date','On a date')+opt('range','Over several days')+opt('tbc','No date yet')+'</select></div>'+
     '<div class="pair" id="f-dates"><div class="field"><label for="f-start" id="f-start-l">Date</label><input id="f-start" type="date" value="'+esc(entry&&entry.start?entry.start:(presetDate||''))+'"></div>'+
       '<div class="field" id="f-end-w"><label for="f-end">To</label><input id="f-end" type="date" value="'+esc(entry&&entry.end?entry.end:'')+'"></div></div>'+
     '<div class="pair" id="f-times"><div class="field"><label for="f-time">Start time (optional)</label><input id="f-time" type="time" value="'+esc(entry&&entry.time?entry.time:'')+'"></div>'+
