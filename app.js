@@ -85,6 +85,23 @@ function removeComment(id,c){
 function other(){return me==='john'?'mary':'john';}
 function desc(e){return e.title+(e.kind==='date'&&e.start?', '+shortDate(e.start)+(e.time?' '+e.time:''):'')+(e.repeat&&REP[e.repeat]?' ('+REP[e.repeat].toLowerCase()+')':'');}
 
+/* ---------- "Every weekend" retired ---------- */
+// Old "Every weekend" entries are turned into weekly repeats starting this Saturday
+// (or today, if it's Saturday). Each person's app converts the entries they own.
+var retiring={};
+function retireWeekend(){
+  if(!me)return;
+  var d=parse(today).getDay(), sat=addDays(today,(6-d+7)%7);
+  state.entries.forEach(function(e){
+    if(e.kind!=='weekly'||retiring[e.id]||!canEdit(e))return;
+    retiring[e.id]=true;
+    if(e.done&&e.doneAt){e.lastDone=iso(new Date(e.doneAt));e.doneCount=1;}
+    e.kind='date'; e.start=sat; e.repeat='week'; e.rAnchor=sat; e.reminds=[];
+    e.done=false; delete e.doneAt; delete e.end; delete e.time; delete e.timeEnd; delete e.span;
+    save(e);
+  });
+}
+
 /* ---------- repeating entries ---------- */
 // One entry that shows its next date. Ticking it done moves it on to the following date
 // (skipping any that were missed); on the last date (Ends on) it's done for good.
@@ -201,6 +218,7 @@ function listen(){
       list.push(e);
     });
     state.entries=list; loaded=true;
+    retireWeekend();
     if(Date.now()>stickyUntil)setStatus(snap.metadata.hasPendingWrites?'Saving…':snap.metadata.fromCache?'Offline: showing the last saved copy':'Saved');
     renderAll();
     if(pendingReveal&&snap.size){
@@ -709,7 +727,7 @@ function renderLists(){
   }
   var olderBtn=oldN||showOld?'<p class="older"><button type="button" class="linkbtn" id="old-btn">'+(showOld?'Hide older completed entries':'Show '+oldN+' older completed '+(oldN===1?'entry':'entries')+' (done over 30 days ago)')+'</button></p>':'';
   $('lists').innerHTML=importBox()+odh+cl+section('On the calendar',ds,inner)+
-    section('Every weekend',wk,plainRows(wk))+
+    (wk.length?section('Every weekend',wk,plainRows(wk)):'')+   // retired: only shows leftovers not yet converted
     section('As soon as possible',as,plainRows(as))+
     section('No date yet',tb,plainRows(tb))+olderBtn;
 }
@@ -748,7 +766,7 @@ function openForm(entry,presetDate){
     '<div class="field" id="f-by-w"><label for="f-by">Entered by</label><select id="f-by">'+
       ['john','mary'].filter(function(w){var keep=entry&&entry.by?entry.by:me;return !keep||w===keep;}).map(function(w){var cur=entry&&entry.by?entry.by:(me||(view==='mary'?'mary':'john'));return '<option value="'+w+'"'+(cur===w?' selected':'')+'>'+WHO[w]+'</option>';}).join('')+'</select></div>'+
     '<div class="field"><label for="f-kind">When</label><select id="f-kind">'+
-      opt('date','On a date')+opt('range','Over several days')+opt('asap','As soon as possible')+opt('weekly','Every weekend')+opt('tbc','No date yet')+'</select></div>'+
+      opt('date','On a date')+opt('range','Over several days')+opt('asap','As soon as possible')+opt('tbc','No date yet')+'</select></div>'+
     '<div class="pair" id="f-dates"><div class="field"><label for="f-start" id="f-start-l">Date</label><input id="f-start" type="date" value="'+esc(entry&&entry.start?entry.start:(presetDate||''))+'"></div>'+
       '<div class="field" id="f-end-w"><label for="f-end">To</label><input id="f-end" type="date" value="'+esc(entry&&entry.end?entry.end:'')+'"></div></div>'+
     '<div class="pair" id="f-times"><div class="field"><label for="f-time">Start time (optional)</label><input id="f-time" type="time" value="'+esc(entry&&entry.time?entry.time:'')+'"></div>'+
